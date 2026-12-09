@@ -596,16 +596,28 @@ function Snap-ToGame {
 }
 
 # ---------- daemon ----------
+function Get-DaemonPid {
+    try {
+        $lock = Join-Path $Dir 'daemon.lock'
+        if (-not (Test-Path $lock)) { return 0 }
+        $p = [int](Get-Content $lock -Raw -ErrorAction Stop)
+        if ($p -le 0) { return 0 }
+        $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
+        if ($proc -and $proc.ProcessName -eq 'node') { return $p }
+    } catch { }
+    return 0
+}
+
 function Start-Daemon {
-    $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*agent-daemon.js*' }
-    if ($running) { return }
+    if ((Get-DaemonPid) -gt 0) { return }
     $node = Find-Node
     if (-not $node) { $node = 'node.exe' }
     Start-Process -FilePath $node -ArgumentList 'agent-daemon.js' -WorkingDirectory $Dir -WindowStyle Hidden | Out-Null
 }
 
 function Stop-Daemon {
+    $pid2 = Get-DaemonPid
+    if ($pid2 -gt 0) { Stop-Process -Id $pid2 -Force -ErrorAction SilentlyContinue; return }
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*agent-daemon.js*' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -623,9 +635,7 @@ $watchdog = New-Object System.Windows.Forms.Timer
 $watchdog.Interval = 5000
 $watchdog.Add_Tick({
     try {
-        $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -like '*agent-daemon.js*' }
-        if (-not $running) { Start-Daemon }
+        if ((Get-DaemonPid) -eq 0) { Start-Daemon }
     } catch { }
 })
 $watchdog.Start()
