@@ -33,11 +33,23 @@ process.on('SIGTERM', () => { cleanup(); process.exit(0); });
 process.on('unhandledRejection', e => { try { log('unhandledRejection: ' + (e && e.message ? e.message : e)); } catch (_) {} });
 
 
-const DEFAULTS = { auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false, interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, abMode: 'on', chKind: 'normal', chId: 1, chAction: 'start', boostLimit: 0, galaxyLimit: 0, autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0 };
+const DEFAULTS = {
+  auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false,
+  interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, abMode: 'on',
+  chKind: 'normal', chId: 1, chAction: 'start', boostLimit: 0, galaxyLimit: 0,
+  autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0,
+  // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略
+  infBuy: true, idBuy: true, autoBreak: true,
+  crunchMode: '', crunchRatio: 1, crunchTarget: 0
+};
 
 function readControl() {
-  try { return Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(CONTROL, 'utf8'))); }
-  catch (e) { return Object.assign({}, DEFAULTS); }
+  let c;
+  try { c = Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(CONTROL, 'utf8'))); }
+  catch (e) { c = Object.assign({}, DEFAULTS); }
+  // 旧面板只写 crunch 布尔值：true -> 智能策略，false -> 关闭
+  if (!c.crunchMode) c.crunchMode = c.crunch ? 'smart' : 'off';
+  return c;
 }
 function writeStatus(s) {
   try {
@@ -84,6 +96,22 @@ const STATE = `(() => {
     canGalaxy: (() => { try { return !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied); } catch (e) { return false; } })(),
     canSac: (() => { try { return Sacrifice.canSacrifice === true; } catch (e) { return false; } })(),
     canCrunch: (() => { try { return Player.canCrunch === true; } catch (e) { return false; } })(),
+    ipGain: (() => { try { return gainedInfinityPoints().toString(); } catch (e) { return '0'; } })(),
+    broken: (() => { try { return !!player.break; } catch (e) { return false; } })(),
+    canBreak: (() => { try { return !player.break && !!Autobuyer.bigCrunch.hasMaxedInterval; } catch (e) { return false; } })(),
+    ups: (() => {
+      const o = [];
+      try { for (const u of InfinityUpgrade.all) if (!u.isBought) o.push({ id: u.id, cost: String(u.cost), can: !!u.canBeBought }); } catch (e) {}
+      return o;
+    })(),
+    ids: (() => {
+      const o = [];
+      for (let i = 1; i <= 8; i++) {
+        try { const d = InfinityDimension(i); o.push({ i, a: d.amount.toString(), c: d.cost.toString(), ok: !!d.isAvailableForPurchase }); }
+        catch (e) { o.push({ i, a: '0', c: '0', ok: false }); }
+      }
+      return o;
+    })(),
     challenge: (() => { try { return { normal: player.challenge.normal.current, infinity: player.challenge.infinity.current }; } catch (e) { return { normal: 0, infinity: 0 }; } })(),
     chN: (() => { const o = []; for (let i = 1; i <= 12; i++) { try { const x = NormalChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
     chI: (() => { const o = []; for (let i = 1; i <= 8; i++) { try { const x = InfinityChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
@@ -102,6 +130,13 @@ const STATE = `(() => {
     })()
   });
 })()`;
+
+// 无限升级的性价比顺序：先便宜的维度/倍率，再贵的时间/被动，最后是跳过重置类便利升级
+const INF_UP_ORDER = [
+  'timeMult', '18Mult', '27Mult', '36Mult', '45Mult', 'dimMult', 'resetBoost',
+  'galaxyBoost', 'timeMult2', 'unspentBonus', 'resetMult', 'passiveGen',
+  'skipReset1', 'skipReset2', 'skipReset3', 'skipResetGalaxy', 'ipMult', 'ipOffline'
+];
 
 function stepExpr(c) {
   const p = {
@@ -124,13 +159,77 @@ function stepExpr(c) {
     }
     ${p.ticks ? `try { buyMaxTickSpeed(); } catch (e) {}` : ''}`;
 
+  const mode = ['off', 'smart', 'always', 'target'].indexOf(c.crunchMode) >= 0 ? c.crunchMode : 'smart';
+
   return `(function(){
     const out = {};
     const P = ${JSON.stringify(p)};
+    const M = ${JSON.stringify(mode)};
+    const INF = ${c.infBuy !== false ? 'true' : 'false'};
+    const IDB = ${c.idBuy !== false ? 'true' : 'false'};
+    const BRK = ${c.autoBreak !== false ? 'true' : 'false'};
+    const CRR = ${Number(c.crunchRatio) > 0 ? Number(c.crunchRatio) : 1};
+    const CRT = ${Number(c.crunchTarget) > 0 ? Number(c.crunchTarget) : 0};
+    const UP_ORDER = ${JSON.stringify(INF_UP_ORDER)};
     let canBoost = false, canGal = false;
     try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
     try { canGal = !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied && (P.g && (P.gl <= 0 || player.galaxies < P.gl))); } catch (e) {}
-    ${c.crunch ? `if (Player.canCrunch) { bigCrunchResetRequest(true); out.crunch = 1; return JSON.stringify(out); }` : ''}
+
+    // ---- 断无限：先把大坍缩自动购买器的间隔升满（用 IP），满级后自动断 ----
+    if (BRK) {
+      try {
+        const bc = Autobuyer.bigCrunch;
+        if (!player.break) {
+          if (!bc.isUnlocked) { /* 还没解锁自动购买器，等升级 */ }
+          else if (bc.canBeUpgraded) bc.upgradeInterval();
+          else if (bc.hasMaxedInterval) { breakInfinity(); out.brk = 1; }
+        }
+      } catch (e) {}
+    }
+
+    // ---- 大坍缩决策 ----
+    // 未断无限：每次坍缩收益固定，能坍就坍；断无限后：收益 ≥ max(目标, 现有 IP × 倍数) 才坍
+    if (M !== 'off') {
+      try {
+        if (Player.canCrunch) {
+          const gain = Number(gainedInfinityPoints().toString());
+          let go = false;
+          if (!player.break) go = true;
+          else if (M === 'always') go = true;
+          else {
+            const ipNow = Number(player.infinityPoints.toString()) || 0;
+            go = gain >= Math.max(CRT, ipNow * CRR, 1);
+          }
+          if (go) { bigCrunchResetRequest(true); out.crunch = 1; return JSON.stringify(out); }
+        }
+      } catch (e) {}
+    }
+
+    // ---- 无限升级：按性价比顺序买当前买得起的 ----
+    if (INF) {
+      let bought = 0;
+      try {
+        for (const key of UP_ORDER) {
+          let u = null;
+          try { u = InfinityUpgrade.all.find(x => x.id === key); } catch (e) { continue; }
+          if (!u || u.isBought) continue;
+          try { if (u.canBeBought) { u.purchase(); bought++; } } catch (e) {}
+        }
+      } catch (e) {}
+      if (bought) out.up = bought;
+    }
+
+    // ---- 无限维度：开一档买满一档（IP 充足时） ----
+    if (IDB) {
+      let bought = 0;
+      try {
+        for (let i = 8; i >= 1; i--) {
+          try { const d = InfinityDimension(i); if (d.isAvailableForPurchase) { d.buyMax(); bought++; } } catch (e) {}
+        }
+      } catch (e) {}
+      if (bought) out.id = bought;
+    }
+
     const doBoost = () => { requestDimensionBoost(false); out.boost = 1; };
     const doGal = () => { requestGalaxyReset(false); out.galaxy = 1; };
     if (P.prio === 'galaxy') { if (canGal) { doGal(); return JSON.stringify(out); } if (canBoost) { doBoost(); return JSON.stringify(out); } }
@@ -171,6 +270,7 @@ let lastLog = 0;
 let lastCmd = (function(){ try { return (JSON.parse(fs.readFileSync(CONTROL,'utf8')).cmdId || 0); } catch(e) { return 0; } })();
 let cmdResult = null;
 let failCount = 0;
+let lastErrLog = 0;
 
 async function ensureConn() {
   if (conn && connected) return conn;
@@ -200,15 +300,61 @@ function etaText(sec) {
   return (sec / 86400).toFixed(1) + ' 天';
 }
 
-function buildAdvice(s) {
-  if (s.canCrunch) return '可以大坍缩，拿无限点数';
+const UP_LABEL = {
+  timeMult: '时间倍率（D1 按游戏时长加成）',
+  '18Mult': 'D1/D8 按无限次数加成',
+  '27Mult': 'D2/D7 按无限次数加成',
+  '36Mult': 'D3/D6 按无限次数加成',
+  '45Mult': 'D4/D5 按无限次数加成',
+  resetBoost: '维度提升更强',
+  dimMult: '维度倍率升级',
+  galaxyBoost: '星系强度 ×2',
+  timeMult2: '本轮无限时间倍率',
+  unspentBonus: '未花 IP 加成 D1',
+  resetMult: '维度提升倍率提升',
+  passiveGen: '被动生成',
+  skipReset1: '跳过重置 1',
+  skipReset2: '跳过重置 2',
+  skipReset3: '跳过重置 3',
+  skipResetGalaxy: '跳过重置（星系）',
+  ipOffline: '离线 IP',
+  ipMult: 'IP 倍率'
+};
+
+function upLabel(id) { return UP_LABEL[id] || id; }
+
+/** 下一个该买的无限升级（按优先级顺序里的第一个未购买项） */
+function nextUpgrade(ups) {
+  if (!ups || !ups.length) return null;
+  const byId = {};
+  for (const u of ups) byId[u.id] = u;
+  for (const id of INF_UP_ORDER) if (byId[id]) return { id, label: upLabel(id), cost: byId[id].cost };
+  return { id: ups[0].id, label: upLabel(ups[0].id), cost: ups[0].cost };
+}
+
+function buildAdvice(s, c) {
+  const ipTxt = fmt(s.ip || '0');
+  const gainTxt = fmt(s.ipGain || '0');
+  const broken = !!s.broken;
+  if (s.canBreak) return '自动购买器已满级，可以「断无限」了';
+  if (s.canCrunch) {
+    return broken ? `可以大坍缩：+${gainTxt} IP（现有 ${ipTxt}）` : `可以大坍缩：+${gainTxt} IP`;
+  }
+  const nu = s.nextUp;
+  if (nu && s.infinitied > 0) {
+    const cost = fmt(nu.cost);
+    if (Number(s.ip) >= Number(nu.cost)) return `买无限升级：${nu.label}（${cost} IP）`;
+    if (c && c.crunchMode !== 'off' && broken) return `攒 IP 到大坍缩线：下一个升级 ${nu.label} 需 ${cost} IP`;
+    return `攒 IP：${nu.label} 需 ${cost} IP（现有 ${ipTxt}）`;
+  }
   if (s.canGalaxy) return '可以买反物质星系';
   if (s.canBoost) return '可以维度提升，立刻买';
   if (s.canSac) return '献祭倍率够了，可以献祭';
-  if (s.req && !s.req.ok) {
+  if (s.req && !s.req.ok && s.infinitied === 0) {
     const left = s.req.amount - s.req.have;
     return `攒第 ${s.req.tier} 维度：还差 ${left} 个`;
   }
+  if (s.infinitied > 0) return `继续攒反物质冲击下一次大坍缩（现有 ${ipTxt} IP）`;
   return '继续买维度，等提升';
 }
 
@@ -274,7 +420,11 @@ async function doCommand(conn, cmd, ctl) {
         try { A.tickspeed.isActive = true; A.tickspeed.mode = AUTOBUYER_MODE.BUY_MAX; if (A.tickspeed.interval > 100) A.tickspeed.interval = 100; } catch (e) {}
         try { A.dimBoost.isActive = true; A.dimBoost.limitDimBoosts = false; A.dimBoost.buyMaxInterval = 0; } catch (e) {}
         try { A.galaxy.isActive = true; A.galaxy.limitGalaxies = false; A.galaxy.buyMax = true; A.galaxy.buyMaxInterval = 0; } catch (e) {}
-        try { A.bigCrunch.isActive = true; } catch (e) {}
+        // 大坍缩由守护进程按策略执行；策略关闭时才交给游戏自带的自动购买器
+        try {
+          A.bigCrunch.isActive = ${ctl.crunchMode === 'off' ? 'true' : 'false'};
+          if (player.break) { A.bigCrunch.mode = AUTO_CRUNCH_MODE.X_HIGHEST; A.bigCrunch.xHighest = 5; }
+        } catch (e) {}
         return n;
       })()`);
       log('已优化自动购买器：' + r + ' 个维度设为购买最大');
@@ -328,9 +478,13 @@ async function tick() {
     const cc = await ensureConn();
     const s = JSON.parse(await cc.evaluate(STATE));
     st = Object.assign(st, { connected: true, am: s.am, rate: s.rate, boosts: s.boosts, galaxies: s.galaxies, req: s.req,
-      canBoost: s.canBoost, canGalaxy: s.canGalaxy, canSac: s.canSac, canCrunch: s.canCrunch, dims: s.dims });
+      canBoost: s.canBoost, canGalaxy: s.canGalaxy, canSac: s.canSac, canCrunch: s.canCrunch, dims: s.dims,
+      ip: s.ip, ipGain: s.ipGain, infinitied: s.infinities, broken: s.broken, canBreak: s.canBreak, ids: s.ids });
     st.challenge = s.challenge; st.chN = s.chN; st.chI = s.chI; st.ach = s.ach;
-    st.advice = buildAdvice(s);
+    st.ups = s.ups || [];
+    st.nextUp = nextUpgrade(s.ups);
+    st.crunchMode = c.crunchMode;
+    st.advice = buildAdvice(st, c);
     failCount = 0;
 
     if (s.req && !s.req.ok) {
@@ -364,7 +518,8 @@ async function tick() {
       if ((st.action && st.action !== 'buy') || now - lastLog > 30000) {
         lastLog = now;
         const ds = (s.dims || []).filter(x => Number(x.a) >= 1).slice(0, 6).map(x => `D${x.t}:${fmt(x.a)}`).join(' ');
-        log(`AM ${fmt(s.am)} (+${fmt(s.rate)}/s) 提升:${s.boosts} 星系:${s.galaxies} ${ds} -> ${st.action}`);
+        const ipPart = (s.infinities > 0 || s.broken) ? ` IP:${fmt(s.ip)} (+${fmt(s.ipGain)})` : '';
+        log(`AM ${fmt(s.am)} (+${fmt(s.rate)}/s) 提升:${s.boosts} 星系:${s.galaxies}${ipPart} ${ds} -> ${st.action}`);
       }
     }
   } catch (e) {
@@ -373,6 +528,7 @@ async function tick() {
     conn = null;
     failCount++;
     st.error = e.message;
+    if (Date.now() - lastErrLog > 30000) { lastErrLog = Date.now(); log('执行失败: ' + e.message); }
   }
   st.log = logLines.slice(-30);
   writeStatus(st);

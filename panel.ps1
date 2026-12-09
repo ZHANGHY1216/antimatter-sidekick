@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 # single instance guard (named mutex)
 $script:PanelMutex = New-Object System.Threading.Mutex($false, 'Local\ADPanelMutex')
 if (-not $script:PanelMutex.WaitOne(0)) { exit }
@@ -108,6 +108,12 @@ $script:AbMode = 'on'
 $script:ChKind = 'normal'
 $script:ChId = 1
 $script:ChAction = 'start'
+$script:InfBuy = $true
+$script:IdBuy = $true
+$script:AutoBreak = $true
+$script:CrunchMode = 'smart'
+$script:CrunchRatio = 1
+$script:CrunchTarget = 0
 $script:LastStatus = $null
 try {
     $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -123,6 +129,14 @@ try {
     if ($c0.chKind) { $script:ChKind = [string]$c0.chKind }
     if ($null -ne $c0.chId) { $script:ChId = [int]$c0.chId }
     if ($c0.chAction) { $script:ChAction = [string]$c0.chAction }
+    if ($null -ne $c0.infBuy) { $script:InfBuy = [bool]$c0.infBuy }
+    if ($null -ne $c0.idBuy) { $script:IdBuy = [bool]$c0.idBuy }
+    if ($null -ne $c0.autoBreak) { $script:AutoBreak = [bool]$c0.autoBreak }
+    if ($c0.crunchMode) { $script:CrunchMode = [string]$c0.crunchMode }
+    elseif ($null -ne $c0.crunch -and [bool]$c0.crunch) { $script:CrunchMode = 'smart' }
+    if ($null -ne $c0.crunchRatio) { $script:CrunchRatio = [double]$c0.crunchRatio }
+    if ($null -ne $c0.crunchTarget) { $script:CrunchTarget = [double]$c0.crunchTarget }
+    $script:Crunch = ($script:CrunchMode -ne 'off')
 } catch { }
 $script:GoalPct = 0.0
 $script:Tick = 0
@@ -138,6 +152,9 @@ function Write-Control {
             autoTickspeed = [bool]$script:AutoTicks; saveMode = [bool]$script:SaveMode
             saveFactor = [double]$script:SaveFactor
             abMode = [string]$script:AbMode
+            infBuy = [bool]$script:InfBuy; idBuy = [bool]$script:IdBuy; autoBreak = [bool]$script:AutoBreak
+            crunchMode = [string]$script:CrunchMode; crunchRatio = [double]$script:CrunchRatio
+            crunchTarget = [double]$script:CrunchTarget
             chKind = [string]$script:ChKind; chId = [int]$script:ChId; chAction = [string]$script:ChAction
             cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
         }
@@ -427,7 +444,10 @@ $btnSac = New-Toggle '献祭' 278 {
     $script:Sac = -not $script:Sac; Style-Toggle $btnSac $script:Sac; Write-Control
 }
 $btnCrunch = New-Toggle '大坍缩' 366 {
-    $script:Crunch = -not $script:Crunch; Style-Toggle $btnCrunch $script:Crunch; Write-Control
+    # 大坍缩总开关：开 = 智能策略（无限前能坍就坍，断无限后按倍数/目标 IP）
+    $script:Crunch = -not $script:Crunch
+    $script:CrunchMode = if ($script:Crunch) { 'smart' } else { 'off' }
+    Style-Toggle $btnCrunch $script:Crunch; Write-Control
 }
 
 # ---------- settings ----------
@@ -1108,7 +1128,7 @@ function Show-Info {
 function Show-Params {
         $f = New-Object System.Windows.Forms.Form
     $f.Text = '策略参数'
-    $f.Size = New-Object System.Drawing.Size(400, 430)
+    $f.Size = New-Object System.Drawing.Size(400, 668)
     $f.BackColor = $Bg
     $f.ForeColor = $Text
     $f.FormBorderStyle = 'FixedToolWindow'
@@ -1196,6 +1216,71 @@ function Show-Params {
     $f.Controls.Add($n4)
     L '≤ 当前反物质 × 倍数' 240 260 150 $Muted | Out-Null
 
+    # ---- 无限阶段 ----
+    L '—— 无限阶段 ——' 18 296 200 $Accent | Out-Null
+
+    $chkInf = New-Object System.Windows.Forms.CheckBox
+    $chkInf.Text = '自动买无限升级（按性价比顺序）'
+    $chkInf.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chkInf.ForeColor = $Text; $chkInf.BackColor = $Bg; $chkInf.FlatStyle = 'Flat'
+    $chkInf.Checked = $script:InfBuy
+    $chkInf.AutoSize = $true
+    $chkInf.Location = New-Object System.Drawing.Point(18, 324)
+    $f.Controls.Add($chkInf)
+
+    $chkId = New-Object System.Windows.Forms.CheckBox
+    $chkId.Text = '自动买无限维度（开一档买满一档）'
+    $chkId.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chkId.ForeColor = $Text; $chkId.BackColor = $Bg; $chkId.FlatStyle = 'Flat'
+    $chkId.Checked = $script:IdBuy
+    $chkId.AutoSize = $true
+    $chkId.Location = New-Object System.Drawing.Point(18, 352)
+    $f.Controls.Add($chkId)
+
+    $chkBrk = New-Object System.Windows.Forms.CheckBox
+    $chkBrk.Text = '自动断无限（顺便升满大坍缩购买器间隔）'
+    $chkBrk.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chkBrk.ForeColor = $Text; $chkBrk.BackColor = $Bg; $chkBrk.FlatStyle = 'Flat'
+    $chkBrk.Checked = $script:AutoBreak
+    $chkBrk.AutoSize = $true
+    $chkBrk.Location = New-Object System.Drawing.Point(18, 380)
+    $f.Controls.Add($chkBrk)
+
+    L '大坍缩策略' 18 410 100 $Muted | Out-Null
+    $cbCr = New-Object System.Windows.Forms.ComboBox
+    $cbCr.DropDownStyle = 'DropDownList'; $cbCr.FlatStyle = 'Flat'
+    $cbCr.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $cbCr.BackColor = $Card; $cbCr.ForeColor = $Text
+    $cbCr.Items.AddRange(@('智能（推荐）', '总是立刻坍缩', '按目标 IP', '关闭'))
+    $cbCr.SelectedIndex = switch ($script:CrunchMode) {
+        'always' { 1 }
+        'target' { 2 }
+        'off' { 3 }
+        default { 0 }
+    }
+    $cbCr.Location = New-Object System.Drawing.Point(140, 408); $cbCr.Size = New-Object System.Drawing.Size(230, 26)
+    $f.Controls.Add($cbCr)
+
+    L '坍缩倍数阈值' 18 452 100 $Muted | Out-Null
+    $n5 = New-Object System.Windows.Forms.NumericUpDown
+    $n5.Minimum = 1; $n5.Maximum = 100; $n5.DecimalPlaces = 1; $n5.Increment = 0.5
+    $n5.Value = [decimal][Math]::Min(100, [Math]::Max(1, $script:CrunchRatio))
+    $n5.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n5.BackColor = $Card; $n5.ForeColor = $Text; $n5.BorderStyle = 'FixedSingle'
+    $n5.Location = New-Object System.Drawing.Point(140, 450); $n5.Size = New-Object System.Drawing.Size(90, 26)
+    $f.Controls.Add($n5)
+    L '收益 ≥ 现有 IP × 倍数' 240 452 150 $Muted | Out-Null
+
+    L '目标 IP' 18 494 100 $Muted | Out-Null
+    $n6 = New-Object System.Windows.Forms.NumericUpDown
+    $n6.Minimum = 0; $n6.Maximum = 1000000000000000; $n6.DecimalPlaces = 0; $n6.Increment = 1
+    $n6.Value = [decimal][Math]::Min(1000000000000000, [Math]::Max(0, $script:CrunchTarget))
+    $n6.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n6.BackColor = $Card; $n6.ForeColor = $Text; $n6.BorderStyle = 'FixedSingle'
+    $n6.Location = New-Object System.Drawing.Point(140, 492); $n6.Size = New-Object System.Drawing.Size(110, 26)
+    $f.Controls.Add($n6)
+    L '0 = 只按倍数判断' 258 494 130 $Muted | Out-Null
+
     $btnOn = New-Object System.Windows.Forms.Button
     $btnOn.Text = '一键开启'
     $btnOn.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
@@ -1203,7 +1288,7 @@ function Show-Params {
     $btnOn.FlatAppearance.BorderSize = 1
     $btnOn.FlatAppearance.BorderColor = $Accent
     $btnOn.BackColor = $AccentDim; $btnOn.ForeColor = $Accent
-    $btnOn.Location = New-Object System.Drawing.Point(18, 300); $btnOn.Size = New-Object System.Drawing.Size(120, 34)
+    $btnOn.Location = New-Object System.Drawing.Point(18, 536); $btnOn.Size = New-Object System.Drawing.Size(120, 34)
     $btnOn.Cursor = 'Hand'
     $btnOn.Add_Click({ $script:AbMode = 'on'; Send-Command 'autobuyers' })
     $f.Controls.Add($btnOn)
@@ -1215,7 +1300,7 @@ function Show-Params {
     $btnTune.FlatAppearance.BorderSize = 1
     $btnTune.FlatAppearance.BorderColor = $Accent
     $btnTune.BackColor = $Card; $btnTune.ForeColor = $Accent
-    $btnTune.Location = New-Object System.Drawing.Point(146, 300); $btnTune.Size = New-Object System.Drawing.Size(170, 34)
+    $btnTune.Location = New-Object System.Drawing.Point(146, 536); $btnTune.Size = New-Object System.Drawing.Size(170, 34)
     $btnTune.Cursor = 'Hand'
     $btnTune.Add_Click({ $script:AbMode = 'tune'; Send-Command 'autobuyers' })
     $f.Controls.Add($btnTune)
@@ -1226,7 +1311,7 @@ function Show-Params {
     $btnSave.FlatStyle = 'Flat'
     $btnSave.FlatAppearance.BorderSize = 0
     $btnSave.BackColor = $AccentDim; $btnSave.ForeColor = $Accent
-    $btnSave.Location = New-Object System.Drawing.Point(196, 356); $btnSave.Size = New-Object System.Drawing.Size(84, 34)
+    $btnSave.Location = New-Object System.Drawing.Point(196, 592); $btnSave.Size = New-Object System.Drawing.Size(84, 34)
     $btnSave.Cursor = 'Hand'
     $btnSave.Add_Click({
         $script:Priority = if ($cb1.SelectedIndex -eq 1) { 'boost' } else { 'galaxy' }
@@ -1236,6 +1321,13 @@ function Show-Params {
         $script:AutoTicks = [bool]$chk1.Checked
         $script:SaveMode = [bool]$chk2.Checked
         $script:SaveFactor = [double]$n4.Value
+        $script:InfBuy = [bool]$chkInf.Checked
+        $script:IdBuy = [bool]$chkId.Checked
+        $script:AutoBreak = [bool]$chkBrk.Checked
+        $script:CrunchMode = @('smart', 'always', 'target', 'off')[[int]$cbCr.SelectedIndex]
+        $script:CrunchRatio = [double]$n5.Value
+        $script:CrunchTarget = [double]$n6.Value
+        $script:Crunch = ($script:CrunchMode -ne 'off')
         Write-Control
         $f.Close()
     })
@@ -1248,7 +1340,7 @@ function Show-Params {
     $btnCancel.FlatAppearance.BorderSize = 1
     $btnCancel.FlatAppearance.BorderColor = $Line
     $btnCancel.BackColor = $Card; $btnCancel.ForeColor = $Muted
-    $btnCancel.Location = New-Object System.Drawing.Point(290, 356); $btnCancel.Size = New-Object System.Drawing.Size(84, 34)
+    $btnCancel.Location = New-Object System.Drawing.Point(290, 592); $btnCancel.Size = New-Object System.Drawing.Size(84, 34)
     $btnCancel.Cursor = 'Hand'
     $btnCancel.Add_Click({ $f.Close() })
     $f.Controls.Add($btnCancel)
@@ -1280,7 +1372,13 @@ function Refresh-UI {
             $statusDot.ForeColor = $Danger; $statusText.Text = '未连接'
         }
         $lblAm.Text = Format-Num $st.am
-        $lblRate.Text = '产量 ' + (Format-Num $st.rate) + ' / 秒'
+        $rateTxt = '产量 ' + (Format-Num $st.rate) + ' / 秒'
+        if ($null -ne $st.ip -and ([string]$st.ip -ne '') -and (($st.infinitied -as [int]) -gt 0 -or $st.broken)) {
+            $rateTxt = $rateTxt + '  ·  IP ' + (Format-Num $st.ip)
+            if ($null -ne $st.ipGain) { $rateTxt = $rateTxt + ' (+' + (Format-Num $st.ipGain) + ')' }
+            if ($st.broken) { $rateTxt = $rateTxt + ' · 已断' }
+        }
+        $lblRate.Text = $rateTxt
         $lblBoost.Text = [string]$st.boosts
         $lblGal.Text = [string]$st.galaxies
         if ($null -ne $st.req) {
