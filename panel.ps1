@@ -1,0 +1,716 @@
+﻿#requires -Version 5.1
+# single instance guard (named mutex)
+$script:PanelMutex = New-Object System.Threading.Mutex($false, 'Local\ADPanelMutex')
+if (-not $script:PanelMutex.WaitOne(0)) { exit }
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class AdWin32 {
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] public static extern int SendMessage(IntPtr h, int msg, int wParam, int lParam);
+    public struct RECT { public int L, T, R, B; }
+}
+"@
+
+$ErrorActionPreference = 'Stop'
+$Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$StatusPath = Join-Path $Dir 'status.json'
+$ControlPath = Join-Path $Dir 'control.json'
+$Daemon = Join-Path $Dir 'agent-daemon.js'
+$ConfigPath = Join-Path $Dir 'config.json'
+
+# ---------- portable config (everything lives next to this script) ----------
+$script:Config = @{ gamePath = ''; nodePath = '' }
+try {
+    $cf = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($cf.gamePath) { $script:Config.gamePath = [string]$cf.gamePath }
+    if ($cf.nodePath) { $script:Config.nodePath = [string]$cf.nodePath }
+} catch { }
+
+function Save-Config {
+    try {
+        $json = $script:Config | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($ConfigPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+function Find-Node {
+    if ($script:Config.nodePath -and (Test-Path $script:Config.nodePath)) { return $script:Config.nodePath }
+    $cmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $script:Config.nodePath = $cmd.Source; Save-Config; return $cmd.Source }
+    $cands = @(
+        "$env:ProgramFiles\nodejs\node.exe",
+        "$env:LOCALAPPDATA\Programs\rea\node-v24.23.0-win-x64\node.exe",
+        "$env:LOCALAPPDATA\Programs\nodejs\node.exe"
+    )
+    foreach ($p in $cands) { if (Test-Path $p) { $script:Config.nodePath = $p; Save-Config; return $p } }
+    return $null
+}
+
+function Find-Game {
+    if ($script:Config.gamePath -and (Test-Path $script:Config.gamePath)) { return $script:Config.gamePath }
+    $name = 'Antimatter Dimensions'
+    $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    $libs = @()
+    if ($steam) {
+        $libs += $steam
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            Select-String -Path $vdf -Pattern '"path"\s+"(.+?)"' | ForEach-Object {
+                $libs += ($_.Matches[0].Groups[1].Value -replace '\\\\', '\')
+            }
+        }
+    }
+    $libs += 'C:\Program Files (x86)\Steam'
+    foreach ($lib in $libs) {
+        $exe = Join-Path $lib "steamapps\common\$name\$name.exe"
+        if (Test-Path $exe) { $script:Config.gamePath = $exe; Save-Config; return $exe }
+    }
+    return $null
+}
+
+function C([int]$r, [int]$g, [int]$b) { [System.Drawing.Color]::FromArgb($r, $g, $b) }
+$Bg = C 17 19 24
+$Card = C 28 32 39
+$CardHi = C 36 41 50
+$Line = C 46 52 62
+$Text = C 232 234 238
+$Muted = C 145 153 165
+$Accent = C 61 214 140
+$AccentDim = C 24 62 45
+$Danger = C 255 97 97
+$Warn = C 240 180 80
+
+$script:Auto = $true
+$script:Buy = $true
+$script:Boost = $true
+$script:Galaxy = $true
+$script:Sac = $true
+$script:Crunch = $false
+$script:Order = 'high'
+$script:Interval = 400
+$script:Cmd = ''
+$script:CmdId = 0
+try {
+    $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($null -ne $c0.cmdId) { $script:CmdId = [int]$c0.cmdId }
+} catch { }
+$script:GoalPct = 0.0
+
+function Write-Control {
+    try {
+        $obj = [ordered]@{
+            auto = [bool]$script:Auto; buy = [bool]$script:Buy; boost = [bool]$script:Boost
+            galaxy = [bool]$script:Galaxy; sacrifice = [bool]$script:Sac; crunch = [bool]$script:Crunch
+            interval = [int]$script:Interval; order = [string]$script:Order
+            cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
+        }
+        $json = $obj | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($ControlPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+function Send-Command([string]$name) {
+    $script:Cmd = $name
+    $script:CmdId = $script:CmdId + 1
+    Write-Control
+}
+
+function Style-Toggle($btn, [bool]$on) {
+    if ($on) { $btn.BackColor = $AccentDim; $btn.ForeColor = $Accent; $btn.FlatAppearance.BorderColor = $Accent }
+    else { $btn.BackColor = $Card; $btn.ForeColor = $Muted; $btn.FlatAppearance.BorderColor = $Line }
+}
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = '反物质维度 · 助手'
+$form.FormBorderStyle = 'None'
+$form.StartPosition = 'Manual'
+$form.Size = New-Object System.Drawing.Size(470, 780)
+$form.BackColor = $Bg
+$form.TopMost = $false
+$form.ShowInTaskbar = $true
+$form.Padding = New-Object System.Windows.Forms.Padding(1)
+$form.Location = New-Object System.Drawing.Point(200, 60)
+$form.MinimumSize = New-Object System.Drawing.Size(470, 720)
+
+$gameExe = Find-Game
+if ($gameExe -and (Test-Path $gameExe)) { try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($gameExe) } catch { } }
+
+$border = New-Object System.Windows.Forms.Panel
+$border.Dock = 'Fill'
+$border.BackColor = $Bg
+$border.Add_Paint({
+    param($s, $e)
+    $pen = New-Object System.Drawing.Pen $Line, 1
+    $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+    $pen.Dispose()
+})
+$form.Controls.Add($border)
+
+# ---------- header ----------
+$header = New-Object System.Windows.Forms.Panel
+$header.Location = New-Object System.Drawing.Point(1, 1)
+$header.Size = New-Object System.Drawing.Size(468, 56)
+$header.BackColor = $Card
+$header.Anchor = 'Top,Left,Right'
+$border.Controls.Add($header)
+
+$title = New-Object System.Windows.Forms.Label
+$title.Text = '反物质维度 · 助手'
+$title.Font = New-Object System.Drawing.Font('Microsoft YaHei', 13, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = $Text
+$title.AutoSize = $false
+$title.Location = New-Object System.Drawing.Point(16, 16)
+$title.Size = New-Object System.Drawing.Size(200, 26)
+$header.Controls.Add($title)
+
+$statusDot = New-Object System.Windows.Forms.Label
+$statusDot.Text = '●'
+$statusDot.Font = New-Object System.Drawing.Font('Microsoft YaHei', 11)
+$statusDot.ForeColor = $Warn
+$statusDot.AutoSize = $true
+$statusDot.Location = New-Object System.Drawing.Point(232, 17)
+$header.Controls.Add($statusDot)
+
+$statusText = New-Object System.Windows.Forms.Label
+$statusText.Text = '连接中'
+$statusText.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$statusText.ForeColor = $Muted
+$statusText.AutoSize = $true
+$statusText.Location = New-Object System.Drawing.Point(250, 19)
+$header.Controls.Add($statusText)
+
+$btnMin = New-Object System.Windows.Forms.Button
+$btnMin.Text = '—'
+$btnMin.Font = New-Object System.Drawing.Font('Microsoft YaHei', 11)
+$btnMin.FlatStyle = 'Flat'
+$btnMin.FlatAppearance.BorderSize = 0
+$btnMin.BackColor = $Card
+$btnMin.ForeColor = $Muted
+$btnMin.Location = New-Object System.Drawing.Point(392, 12)
+$btnMin.Size = New-Object System.Drawing.Size(32, 32)
+$btnMin.Anchor = 'Top,Right'
+$btnMin.Cursor = 'Hand'
+$btnMin.Add_Click({ $form.WindowState = 'Minimized' })
+$header.Controls.Add($btnMin)
+
+$btnClose = New-Object System.Windows.Forms.Button
+$btnClose.Text = '✕'
+$btnClose.Font = New-Object System.Drawing.Font('Microsoft YaHei', 11)
+$btnClose.FlatStyle = 'Flat'
+$btnClose.FlatAppearance.BorderSize = 0
+$btnClose.BackColor = $Card
+$btnClose.ForeColor = $Muted
+$btnClose.Location = New-Object System.Drawing.Point(426, 12)
+$btnClose.Size = New-Object System.Drawing.Size(32, 32)
+$btnClose.Anchor = 'Top,Right'
+$btnClose.Cursor = 'Hand'
+$btnClose.Add_Click({ $form.Close() })
+$header.Controls.Add($btnClose)
+
+$dragHandler = {
+    param($s, $e)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+        [AdWin32]::ReleaseCapture() | Out-Null
+        [AdWin32]::SendMessage($form.Handle, 0xA1, 0x2, 0) | Out-Null
+    }
+}
+$header.Add_MouseDown($dragHandler)
+$title.Add_MouseDown($dragHandler)
+
+# ---------- am card ----------
+$cardAm = New-Object System.Windows.Forms.Panel
+$cardAm.Location = New-Object System.Drawing.Point(14, 70)
+$cardAm.Size = New-Object System.Drawing.Size(440, 116)
+$cardAm.BackColor = $Card
+$cardAm.Anchor = 'Top,Left,Right'
+$border.Controls.Add($cardAm)
+
+$lblAmCap = New-Object System.Windows.Forms.Label
+$lblAmCap.Text = '反物质'
+$lblAmCap.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$lblAmCap.ForeColor = $Muted
+$lblAmCap.AutoSize = $true
+$lblAmCap.Location = New-Object System.Drawing.Point(18, 12)
+$cardAm.Controls.Add($lblAmCap)
+
+$lblAm = New-Object System.Windows.Forms.Label
+$lblAm.Text = '—'
+$lblAm.Font = New-Object System.Drawing.Font('Consolas', 28, [System.Drawing.FontStyle]::Bold)
+$lblAm.ForeColor = $Accent
+$lblAm.AutoSize = $false
+$lblAm.Location = New-Object System.Drawing.Point(16, 34)
+$lblAm.Size = New-Object System.Drawing.Size(410, 46)
+$cardAm.Controls.Add($lblAm)
+
+$lblRate = New-Object System.Windows.Forms.Label
+$lblRate.Text = '产量 —'
+$lblRate.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$lblRate.ForeColor = $Muted
+$lblRate.AutoSize = $false
+$lblRate.Location = New-Object System.Drawing.Point(18, 86)
+$lblRate.Size = New-Object System.Drawing.Size(410, 20)
+$cardAm.Controls.Add($lblRate)
+
+# ---------- mini cards ----------
+$cardBoost = New-Object System.Windows.Forms.Panel
+$cardBoost.Location = New-Object System.Drawing.Point(14, 196)
+$cardBoost.Size = New-Object System.Drawing.Size(214, 68)
+$cardBoost.BackColor = $Card
+$cardBoost.Anchor = 'Top,Left'
+$border.Controls.Add($cardBoost)
+
+$lblBoostCap = New-Object System.Windows.Forms.Label
+$lblBoostCap.Text = '维度提升'
+$lblBoostCap.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblBoostCap.ForeColor = $Muted
+$lblBoostCap.AutoSize = $true
+$lblBoostCap.Location = New-Object System.Drawing.Point(16, 9)
+$cardBoost.Controls.Add($lblBoostCap)
+
+$lblBoost = New-Object System.Windows.Forms.Label
+$lblBoost.Text = '0'
+$lblBoost.Font = New-Object System.Drawing.Font('Consolas', 19, [System.Drawing.FontStyle]::Bold)
+$lblBoost.ForeColor = $Text
+$lblBoost.AutoSize = $true
+$lblBoost.Location = New-Object System.Drawing.Point(16, 28)
+$cardBoost.Controls.Add($lblBoost)
+
+$cardGal = New-Object System.Windows.Forms.Panel
+$cardGal.Location = New-Object System.Drawing.Point(240, 196)
+$cardGal.Size = New-Object System.Drawing.Size(214, 68)
+$cardGal.BackColor = $Card
+$cardGal.Anchor = 'Top,Right'
+$border.Controls.Add($cardGal)
+
+$lblGalCap = New-Object System.Windows.Forms.Label
+$lblGalCap.Text = '反物质星系'
+$lblGalCap.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblGalCap.ForeColor = $Muted
+$lblGalCap.AutoSize = $true
+$lblGalCap.Location = New-Object System.Drawing.Point(16, 9)
+$cardGal.Controls.Add($lblGalCap)
+
+$lblGal = New-Object System.Windows.Forms.Label
+$lblGal.Text = '0'
+$lblGal.Font = New-Object System.Drawing.Font('Consolas', 19, [System.Drawing.FontStyle]::Bold)
+$lblGal.ForeColor = $Text
+$lblGal.AutoSize = $true
+$lblGal.Location = New-Object System.Drawing.Point(16, 28)
+$cardGal.Controls.Add($lblGal)
+
+# ---------- goal ----------
+$cardGoal = New-Object System.Windows.Forms.Panel
+$cardGoal.Location = New-Object System.Drawing.Point(14, 274)
+$cardGoal.Size = New-Object System.Drawing.Size(440, 92)
+$cardGoal.BackColor = $Card
+$cardGoal.Anchor = 'Top,Left,Right'
+$border.Controls.Add($cardGoal)
+
+$lblGoal = New-Object System.Windows.Forms.Label
+$lblGoal.Text = '当前目标：—'
+$lblGoal.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10.5)
+$lblGoal.ForeColor = $Text
+$lblGoal.AutoSize = $false
+$lblGoal.Location = New-Object System.Drawing.Point(18, 10)
+$lblGoal.Size = New-Object System.Drawing.Size(404, 20)
+$cardGoal.Controls.Add($lblGoal)
+
+$barBg = New-Object System.Windows.Forms.Panel
+$barBg.Location = New-Object System.Drawing.Point(18, 36)
+$barBg.Size = New-Object System.Drawing.Size(404, 14)
+$barBg.BackColor = $CardHi
+$barBg.Add_Paint({
+    param($s, $e)
+    if ($script:GoalPct -gt 0) {
+        $w = [int]($s.Width * $script:GoalPct)
+        if ($w -gt 0) {
+            $brush = New-Object System.Drawing.SolidBrush $Accent
+            $e.Graphics.FillRectangle($brush, 0, 0, $w, $s.Height)
+            $brush.Dispose()
+        }
+    }
+})
+$cardGoal.Controls.Add($barBg)
+
+$lblAdvice = New-Object System.Windows.Forms.Label
+$lblAdvice.Text = '建议：—'
+$lblAdvice.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblAdvice.ForeColor = $Accent
+$lblAdvice.AutoSize = $false
+$lblAdvice.Location = New-Object System.Drawing.Point(18, 56)
+$lblAdvice.Size = New-Object System.Drawing.Size(404, 20)
+$cardGoal.Controls.Add($lblAdvice)
+
+# ---------- primary ----------
+$btnAuto = New-Object System.Windows.Forms.Button
+$btnAuto.Text = '⏸  暂停自动'
+$btnAuto.Font = New-Object System.Drawing.Font('Microsoft YaHei', 12, [System.Drawing.FontStyle]::Bold)
+$btnAuto.FlatStyle = 'Flat'
+$btnAuto.FlatAppearance.BorderSize = 0
+$btnAuto.BackColor = $AccentDim
+$btnAuto.ForeColor = $Accent
+$btnAuto.Location = New-Object System.Drawing.Point(14, 376)
+$btnAuto.Size = New-Object System.Drawing.Size(440, 50)
+$btnAuto.Anchor = 'Top,Left,Right'
+$btnAuto.Cursor = 'Hand'
+$btnAuto.Add_Click({
+    $script:Auto = -not $script:Auto
+    if ($script:Auto) { $btnAuto.Text = '⏸  暂停自动'; $btnAuto.BackColor = $AccentDim; $btnAuto.ForeColor = $Accent }
+    else { $btnAuto.Text = '▶  开始自动'; $btnAuto.BackColor = $Card; $btnAuto.ForeColor = $Muted }
+    Write-Control
+})
+$border.Controls.Add($btnAuto)
+
+# ---------- toggles ----------
+function New-Toggle([string]$caption, [int]$x, [scriptblock]$onClick) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $caption
+    $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 1
+    $b.Location = New-Object System.Drawing.Point($x, 436)
+    $b.Size = New-Object System.Drawing.Size(82, 38)
+    $b.Anchor = 'Top,Left'
+    $b.Cursor = 'Hand'
+    $b.Add_Click($onClick)
+    $border.Controls.Add($b)
+    return $b
+}
+
+$btnBuy = New-Toggle '买维度' 14 {
+    $script:Buy = -not $script:Buy; Style-Toggle $btnBuy $script:Buy; Write-Control
+}
+$btnBoost = New-Toggle '提升' 102 {
+    $script:Boost = -not $script:Boost; Style-Toggle $btnBoost $script:Boost; Write-Control
+}
+$btnGal = New-Toggle '星系' 190 {
+    $script:Galaxy = -not $script:Galaxy; Style-Toggle $btnGal $script:Galaxy; Write-Control
+}
+$btnSac = New-Toggle '献祭' 278 {
+    $script:Sac = -not $script:Sac; Style-Toggle $btnSac $script:Sac; Write-Control
+}
+$btnCrunch = New-Toggle '大坍缩' 366 {
+    $script:Crunch = -not $script:Crunch; Style-Toggle $btnCrunch $script:Crunch; Write-Control
+}
+
+# ---------- settings ----------
+$lblInt = New-Object System.Windows.Forms.Label
+$lblInt.Text = '轮询间隔'
+$lblInt.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblInt.ForeColor = $Muted
+$lblInt.AutoSize = $true
+$lblInt.Location = New-Object System.Drawing.Point(16, 486)
+$border.Controls.Add($lblInt)
+
+$numInterval = New-Object System.Windows.Forms.NumericUpDown
+$numInterval.Minimum = 150
+$numInterval.Maximum = 5000
+$numInterval.Increment = 50
+$numInterval.Value = 400
+$numInterval.Font = New-Object System.Drawing.Font('Consolas', 11)
+$numInterval.BackColor = $Card
+$numInterval.ForeColor = $Text
+$numInterval.BorderStyle = 'FixedSingle'
+$numInterval.Location = New-Object System.Drawing.Point(92, 482)
+$numInterval.Size = New-Object System.Drawing.Size(86, 26)
+$numInterval.Add_ValueChanged({ $script:Interval = [int]$numInterval.Value; Write-Control })
+$border.Controls.Add($numInterval)
+
+$lblOrder = New-Object System.Windows.Forms.Label
+$lblOrder.Text = '购买顺序'
+$lblOrder.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblOrder.ForeColor = $Muted
+$lblOrder.AutoSize = $true
+$lblOrder.Location = New-Object System.Drawing.Point(200, 486)
+$border.Controls.Add($lblOrder)
+
+$cmbOrder = New-Object System.Windows.Forms.ComboBox
+$cmbOrder.DropDownStyle = 'DropDownList'
+$cmbOrder.FlatStyle = 'Flat'
+$cmbOrder.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$cmbOrder.BackColor = $Card
+$cmbOrder.ForeColor = $Text
+$cmbOrder.Items.AddRange(@('高维优先', '低维优先'))
+$cmbOrder.SelectedIndex = 0
+$cmbOrder.Location = New-Object System.Drawing.Point(276, 482)
+$cmbOrder.Size = New-Object System.Drawing.Size(178, 26)
+$cmbOrder.Add_SelectedIndexChanged({ $script:Order = if ($cmbOrder.SelectedIndex -eq 1) { 'low' } else { 'high' }; Write-Control })
+$border.Controls.Add($cmbOrder)
+
+# ---------- tools ----------
+function New-Tool([string]$caption, [int]$x, [scriptblock]$onClick) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $caption
+    $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = $Line
+    $b.BackColor = $Card
+    $b.ForeColor = $Text
+    $b.Location = New-Object System.Drawing.Point($x, 526)
+    $b.Size = New-Object System.Drawing.Size(104, 38)
+    $b.Anchor = 'Top,Left'
+    $b.Cursor = 'Hand'
+    $b.Add_Click($onClick)
+    $border.Controls.Add($b)
+    return $b
+}
+
+$btnBackup = New-Tool '备份存档' 14 {
+    Send-Command 'backup'
+}
+$btnRestore = New-Tool '恢复备份' 126 {
+    $ans = [System.Windows.Forms.MessageBox]::Show('确定用最新备份覆盖当前存档吗？', '恢复存档', 'YesNo', 'Warning')
+    if ($ans -eq 'Yes') { Send-Command 'restore' }
+}
+$btnGuide = New-Tool '攻略速查' 238 {
+    Show-Guide
+}
+$btnClean = New-Tool '清理缓存' 350 {
+    Send-Command 'clean'
+}
+
+# ---------- log ----------
+$logBox = New-Object System.Windows.Forms.TextBox
+$logBox.Multiline = $true
+$logBox.ReadOnly = $true
+$logBox.ScrollBars = 'Vertical'
+$logBox.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+$logBox.BackColor = C 12 14 18
+$logBox.ForeColor = C 150 158 170
+$logBox.BorderStyle = 'FixedSingle'
+$logBox.Location = New-Object System.Drawing.Point(14, 570)
+$logBox.Size = New-Object System.Drawing.Size(440, 158)
+$logBox.Anchor = 'Top,Left,Right'
+$border.Controls.Add($logBox)
+
+# ---------- footer ----------
+$btnSnap = New-Object System.Windows.Forms.Button
+$btnSnap.Text = '⇥  吸附到游戏窗口'
+$btnSnap.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$btnSnap.FlatStyle = 'Flat'
+$btnSnap.FlatAppearance.BorderSize = 1
+$btnSnap.FlatAppearance.BorderColor = $Line
+$btnSnap.BackColor = $Bg
+$btnSnap.ForeColor = $Text
+$btnSnap.Location = New-Object System.Drawing.Point(14, 768)
+$btnSnap.Size = New-Object System.Drawing.Size(196, 34)
+$btnSnap.Anchor = 'Top,Left'
+$btnSnap.Cursor = 'Hand'
+$btnSnap.Add_Click({ Snap-ToGame })
+$border.Controls.Add($btnSnap)
+
+$btnExit = New-Object System.Windows.Forms.Button
+$btnExit.Text = '退出助手'
+$btnExit.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$btnExit.FlatStyle = 'Flat'
+$btnExit.FlatAppearance.BorderSize = 1
+$btnExit.FlatAppearance.BorderColor = $Line
+$btnExit.BackColor = $Bg
+$btnExit.ForeColor = $Muted
+$btnExit.Location = New-Object System.Drawing.Point(330, 768)
+$btnExit.Size = New-Object System.Drawing.Size(124, 34)
+$btnExit.Anchor = 'Top,Right'
+$btnExit.Cursor = 'Hand'
+$btnExit.Add_Click({ $form.Close() })
+$border.Controls.Add($btnExit)
+
+Style-Toggle $btnBuy $script:Buy
+Style-Toggle $btnBoost $script:Boost
+Style-Toggle $btnGal $script:Galaxy
+Style-Toggle $btnSac $script:Sac
+Style-Toggle $btnCrunch $script:Crunch
+
+# ---------- game window ----------
+function Get-GameWindow {
+    Get-Process -Name 'Antimatter Dimensions' -ErrorAction SilentlyContinue |
+        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+}
+
+function Snap-ToGame {
+    $gp = Get-GameWindow
+    if (-not $gp) { [System.Windows.Forms.MessageBox]::Show('没找到游戏窗口，请先启动游戏。') | Out-Null; return }
+    if ([AdWin32]::IsIconic($gp.MainWindowHandle)) { [System.Windows.Forms.MessageBox]::Show('游戏窗口最小化了。') | Out-Null; return }
+    $r = New-Object AdWin32+RECT
+    if (-not [AdWin32]::GetWindowRect($gp.MainWindowHandle, [ref]$r)) { return }
+    $gw = $r.R - $r.L; $gh = $r.B - $r.T
+    if ($gw -le 0 -or $gh -le 0) { return }
+    $scr = [System.Windows.Forms.Screen]::FromHandle($gp.MainWindowHandle).WorkingArea
+    $x = $r.R
+    if ($x + $form.Width -gt $scr.Right) { $x = $r.L - $form.Width }
+    if ($x -lt $scr.Left) { $x = $scr.Left }
+    $y = $r.T
+    if ($y + $form.Height -gt $scr.Bottom) { $y = [Math]::Max($scr.Top, $scr.Bottom - $form.Height) }
+    $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
+}
+
+# ---------- daemon ----------
+function Start-Daemon {
+    $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*agent-daemon.js*' }
+    if ($running) { return }
+    $node = Find-Node
+    if (-not $node) { $node = 'node.exe' }
+    Start-Process -FilePath $node -ArgumentList 'agent-daemon.js' -WorkingDirectory $Dir -WindowStyle Hidden | Out-Null
+}
+
+function Stop-Daemon {
+    Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*agent-daemon.js*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# launch game if needed, then daemon
+if (-not (Get-GameWindow)) {
+    Start-Process 'steam://rungameid/1399720'
+}
+Start-Daemon
+Write-Control
+
+# watchdog: if the daemon dies (crash / killed), bring it back
+$watchdog = New-Object System.Windows.Forms.Timer
+$watchdog.Interval = 5000
+$watchdog.Add_Tick({
+    try {
+        $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*agent-daemon.js*' }
+        if (-not $running) { Start-Daemon }
+    } catch { }
+})
+$watchdog.Start()
+
+# ---------- guide window ----------
+function Show-Guide {
+    $g = New-Object System.Windows.Forms.Form
+    $g.Text = '反物质维度 · 攻略速查'
+    $g.Size = New-Object System.Drawing.Size(560, 620)
+    $g.BackColor = $Bg
+    $g.ForeColor = $Text
+    $g.StartPosition = 'CenterScreen'
+    $g.FormBorderStyle = 'FixedToolWindow'
+    $g.TopMost = $false
+
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.Multiline = $true
+    $tb.ReadOnly = $true
+    $tb.ScrollBars = 'Vertical'
+    $tb.BorderStyle = 'None'
+    $tb.BackColor = $Bg
+    $tb.ForeColor = $Text
+    $tb.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+    $tb.Dock = 'Fill'
+    $tb.Text = @"
+【当前阶段：无限之前】
+1. 只买维度、计数频率；产量卡住就买维度提升（20 个当前最高维度）。
+2. 维度提升优先，其次星系（80 个第 8 维度），献祭在 5 次提升后解锁。
+3. 反物质到 1.8e308 就可以大坍缩拿第一个无限点数（IP）。
+
+【无限阶段】
+1. IP 先买「无限升级」，再解锁自动购买器（8 个维度 + 计数频率 + 提升 + 星系 + 大坍缩）。
+2. 自动购买器里：维度设为「购买最大」，间隔能升级就升。
+3. 打破无限后 IP 收益改为按 log 计算，可以反复大坍缩刷 IP。
+
+【永恒阶段】
+1. 时间研究（Time Study）按攻略树点，优先 TS11/21/22/31/32/41/42。
+2. 永恒挑战（EC）按 EC1→EC12 顺序做，做不过先刷 EP。
+3. 自动机（Automator）在现实阶段解锁，可脚本化。
+
+【通用技巧】
+- 卡键：按住数字键买维度；H 技巧：按住按钮再按 H。
+- 离线进度在选项里，现实后离线收益很大。
+- 每次重置前先备份存档（本助手有备份按钮）。
+
+【本助手能做的】
+- 自动买维度 / 提升 / 星系 / 献祭 / 大坍缩
+- 存档备份与恢复
+- 目标进度与预计时间
+"@
+    $g.Controls.Add($tb)
+
+    $btn = New-Object System.Windows.Forms.Button
+    $btn.Text = '关闭'
+    $btn.Dock = 'Bottom'
+    $btn.Height = 36
+    $btn.FlatStyle = 'Flat'
+    $btn.BackColor = $Card
+    $btn.ForeColor = $Text
+    $btn.Add_Click({ $g.Close() })
+    $g.Controls.Add($btn)
+
+    $g.ShowDialog($form) | Out-Null
+}
+
+# ---------- refresh ----------
+function Format-Num($v) {
+    $d = 0.0
+    if (-not [double]::TryParse([string]$v, [ref]$d)) { return [string]$v }
+    if ($d -lt 10000) { return [string][math]::Round($d) }
+    $e = [math]::Floor([math]::Log10($d))
+    $m = $d / [math]::Pow(10, $e)
+    return ('{0:F2}e{1}' -f $m, $e)
+}
+
+function Refresh-UI {
+    try {
+        if (-not (Test-Path $StatusPath)) { return }
+        $json = [System.IO.File]::ReadAllText($StatusPath, [System.Text.Encoding]::UTF8)
+        if (-not $json) { return }
+        $st = $json | ConvertFrom-Json
+        if ($st.connected) {
+            $statusDot.ForeColor = $Accent
+            $statusText.Text = if ($st.auto) { '运行中' } else { '仅观察' }
+        } else {
+            $statusDot.ForeColor = $Danger; $statusText.Text = '未连接'
+        }
+        $lblAm.Text = Format-Num $st.am
+        $lblRate.Text = '产量 ' + (Format-Num $st.rate) + ' / 秒'
+        $lblBoost.Text = [string]$st.boosts
+        $lblGal.Text = [string]$st.galaxies
+        if ($null -ne $st.req) {
+            $have = [double]$st.req.have
+            $need = [double]$st.req.amount
+            $lblGoal.Text = "当前目标：第 $($st.req.tier) 维度  " + [math]::Floor($have) + ' / ' + $need
+            $pct = 0.0
+            if ($need -gt 0) { $pct = [math]::Min(1.0, $have / $need) }
+            $script:GoalPct = $pct
+            $barBg.Invalidate()
+        }
+        $adv = [string]$st.advice
+        if ($st.eta) { $adv = $adv + ' · 预计 ' + $st.eta }
+        elseif ($st.needCost) { $adv = $adv + ' · 还需 ' + $st.needCost + ' 反物质' }
+        $lblAdvice.Text = '建议：' + $adv
+        if ($st.log) { $logBox.Text = ($st.log -join "`r`n"); $logBox.SelectionStart = $logBox.Text.Length; $logBox.ScrollToCaret() }
+    } catch { }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 500
+$timer.Add_Tick({ Refresh-UI })
+$timer.Start()
+
+$form.Add_FormClosing({
+    $timer.Stop()
+    $watchdog.Stop()
+    Write-Control
+    Stop-Daemon
+})
+
+function Update-Layout {
+    $footerTop = $form.Height - 44
+    $logBox.Top = 570
+    $logBox.Height = [int][Math]::Max(80, $footerTop - 8 - 570)
+    $btnSnap.Top = [int]$footerTop
+    $btnExit.Top = [int]$footerTop
+    $btnSnap.BringToFront()
+    $btnExit.BringToFront()
+}
+$form.Add_Resize({ Update-Layout })
+$form.Add_Shown({ Refresh-UI; Update-Layout })
+[System.Windows.Forms.Application]::Run($form)

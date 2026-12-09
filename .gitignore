@@ -1,0 +1,19 @@
+# runtime state
+config.json
+control.json
+status.json
+status.json.tmp
+daemon.lock
+logs/
+backups/
+*.log
+
+# powershell
+err.txt
+panel-err*.txt
+/preview*.png
+
+# os
+Thumbs.db
+desktop.ini
+.DS_Store
