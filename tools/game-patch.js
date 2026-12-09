@@ -230,7 +230,21 @@ function replaceAsar(tmpOut, asar) {
 function ensureOrig(gameDir) {
   const res = path.join(gameDir, 'resources');
   const orig = path.join(res, 'app.asar.orig');
-  if (fs.existsSync(orig)) return { path: orig, fresh: false, warning: '' };
+  const cur = path.join(res, 'app.asar');
+
+  if (fs.existsSync(orig)) {
+    // Steam 更新过游戏？当前包里既没汉化也没有我们的联动标记，且比快照新 → 用新原版重建快照
+    try {
+      const ci = readHeader(cur);
+      const curMain = (readEntry(cur, ci, 'main.js') || '').toString('utf8');
+      const vanilla = !hasZh(ci) && !/remote-debugging-port/.test(curMain);
+      if (vanilla && fs.statSync(cur).mtimeMs > fs.statSync(orig).mtimeMs) {
+        fs.copyFileSync(cur, orig);
+        return { path: orig, fresh: true, from: 'app.asar', warning: '检测到游戏已更新，已按新版本重建原版快照。' };
+      }
+    } catch (e) { /* 探测失败就沿用旧快照 */ }
+    return { path: orig, fresh: false, warning: '' };
+  }
 
   const cands = ['app.asar.orig.bak', 'app.asar.bak'].map((n) => path.join(res, n)).filter((p) => fs.existsSync(p));
   let pick = null, dirty = false;
@@ -252,14 +266,13 @@ function ensureOrig(gameDir) {
   }
 
   // 没有任何备份：把当前包当基线（若当前包已打过补丁，则基线本身含补丁）
-  const cur = path.join(res, 'app.asar');
   fs.copyFileSync(cur, orig);
   const curDirty = hasZh(readHeader(cur));
   return {
     path: orig, fresh: true, from: 'app.asar',
     warning: curDirty
-      ? '没有找到原版备份，已把当前（含汉化的）包作为基线，下次「还原英文」可能残留汉化文件。'
-      : '没有找到原版备份，已把当前包作为基线。'
+      ? '当前包已含汉化，已直接作为基线，下次「还原英文」可能残留汉化文件。'
+      : ''
   };
 }
 
