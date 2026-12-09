@@ -125,6 +125,7 @@ try {
     if ($c0.chAction) { $script:ChAction = [string]$c0.chAction }
 } catch { }
 $script:GoalPct = 0.0
+$script:Tick = 0
 
 function Write-Control {
     try {
@@ -160,13 +161,13 @@ $form = New-Object System.Windows.Forms.Form
 $form.Text = '反物质维度 · 助手'
 $form.FormBorderStyle = 'None'
 $form.StartPosition = 'Manual'
-$form.Size = New-Object System.Drawing.Size(470, 780)
+$form.Size = New-Object System.Drawing.Size(470, 872)
 $form.BackColor = $Bg
 $form.TopMost = $false
 $form.ShowInTaskbar = $true
 $form.Padding = New-Object System.Windows.Forms.Padding(1)
 $form.Location = New-Object System.Drawing.Point(200, 60)
-$form.MinimumSize = New-Object System.Drawing.Size(470, 720)
+$form.MinimumSize = New-Object System.Drawing.Size(470, 826)
 
 $gameExe = Find-Game
 if ($gameExe -and (Test-Path $gameExe)) { try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($gameExe) } catch { } }
@@ -521,6 +522,58 @@ $btnClean = New-Tool '清理缓存' 350 {
     Send-Command 'clean'
 }
 
+# ---------- game patch (联动 + 汉化) ----------
+$cardPatch = New-Object System.Windows.Forms.Panel
+$cardPatch.Location = New-Object System.Drawing.Point(14, 574)
+$cardPatch.Size = New-Object System.Drawing.Size(440, 74)
+$cardPatch.BackColor = $Card
+$cardPatch.Anchor = 'Top,Left,Right'
+$border.Controls.Add($cardPatch)
+
+$lblPatchCap = New-Object System.Windows.Forms.Label
+$lblPatchCap.Text = '游戏补丁'
+$lblPatchCap.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+$lblPatchCap.ForeColor = $Muted
+$lblPatchCap.AutoSize = $true
+$lblPatchCap.Location = New-Object System.Drawing.Point(16, 9)
+$cardPatch.Controls.Add($lblPatchCap)
+
+$lblPatchState = New-Object System.Windows.Forms.Label
+$lblPatchState.Text = '● 检测中'
+$lblPatchState.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+$lblPatchState.ForeColor = $Muted
+$lblPatchState.AutoSize = $false
+$lblPatchState.TextAlign = 'MiddleRight'
+$lblPatchState.Location = New-Object System.Drawing.Point(180, 7)
+$lblPatchState.Size = New-Object System.Drawing.Size(244, 22)
+$lblPatchState.Anchor = 'Top,Right'
+$cardPatch.Controls.Add($lblPatchState)
+
+function New-PatchBtn([string]$caption, [int]$x, [int]$w, [scriptblock]$onClick) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $caption
+    $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = $Line
+    $b.BackColor = $Card
+    $b.ForeColor = $Text
+    $b.Location = New-Object System.Drawing.Point($x, 33)
+    $b.Size = New-Object System.Drawing.Size($w, 32)
+    $b.Cursor = 'Hand'
+    $b.Add_Click($onClick)
+    $cardPatch.Controls.Add($b)
+    return $b
+}
+
+$btnZh = New-PatchBtn '汉化游戏' 16 150 { try { Invoke-Patch 'zh' } catch { Show-PatchError $_ } }
+$btnEn = New-PatchBtn '还原英文' 174 118 { try { Invoke-Patch 'en' } catch { Show-PatchError $_ } }
+$btnRepair = New-PatchBtn '重装补丁' 300 110 { try { Invoke-Patch '' } catch { Show-PatchError $_ } }
+
+$btnZh.FlatAppearance.BorderColor = $Accent
+$btnZh.ForeColor = $Accent
+$btnZh.BackColor = $AccentDim
+
 # ---------- log ----------
 $logBox = New-Object System.Windows.Forms.TextBox
 $logBox.Multiline = $true
@@ -530,7 +583,7 @@ $logBox.Font = New-Object System.Drawing.Font('Consolas', 9.5)
 $logBox.BackColor = C 12 14 18
 $logBox.ForeColor = C 150 158 170
 $logBox.BorderStyle = 'FixedSingle'
-$logBox.Location = New-Object System.Drawing.Point(14, 570)
+$logBox.Location = New-Object System.Drawing.Point(14, 658)
 $logBox.Size = New-Object System.Drawing.Size(440, 158)
 $logBox.Anchor = 'Top,Left,Right'
 $border.Controls.Add($logBox)
@@ -544,7 +597,7 @@ $btnSnap.FlatAppearance.BorderSize = 1
 $btnSnap.FlatAppearance.BorderColor = $Line
 $btnSnap.BackColor = $Bg
 $btnSnap.ForeColor = $Text
-$btnSnap.Location = New-Object System.Drawing.Point(14, 768)
+$btnSnap.Location = New-Object System.Drawing.Point(14, 828)
 $btnSnap.Size = New-Object System.Drawing.Size(196, 34)
 $btnSnap.Anchor = 'Top,Left'
 $btnSnap.Cursor = 'Hand'
@@ -559,7 +612,7 @@ $btnExit.FlatAppearance.BorderSize = 1
 $btnExit.FlatAppearance.BorderColor = $Line
 $btnExit.BackColor = $Bg
 $btnExit.ForeColor = $Muted
-$btnExit.Location = New-Object System.Drawing.Point(330, 768)
+$btnExit.Location = New-Object System.Drawing.Point(330, 828)
 $btnExit.Size = New-Object System.Drawing.Size(124, 34)
 $btnExit.Anchor = 'Top,Right'
 $btnExit.Cursor = 'Hand'
@@ -593,6 +646,176 @@ function Snap-ToGame {
     $y = $r.T
     if ($y + $form.Height -gt $scr.Bottom) { $y = [Math]::Max($scr.Top, $scr.Bottom - $form.Height) }
     $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
+}
+
+# ---------- game patch: state / actions ----------
+$script:PatchState = $null
+$script:PatchBusy = $false
+
+function Get-PatchState {
+    $st = @{ ok = $false; zh = $false; cdp = $false; port = 0; orig = $false; asar = ''; bytes = [long]0 }
+    $exe = Find-Game
+    if (-not $exe) { return $st }
+    $res = Join-Path (Split-Path -Parent $exe) 'resources'
+    $asar = Join-Path $res 'app.asar'
+    $st.asar = $asar
+    if (-not (Test-Path $asar)) { return $st }
+    $st.orig = Test-Path (Join-Path $res 'app.asar.orig')
+    try { $st.bytes = (Get-Item $asar).Length } catch { }
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($asar, 'Open', 'Read', 'ReadWrite')
+        $b8 = New-Object byte[] 8
+        if ($fs.Read($b8, 0, 8) -ne 8) { return $st }
+        $size = [BitConverter]::ToUInt32($b8, 4)
+        if ($size -le 0 -or $size -gt 67108864) { return $st }
+        $hb = New-Object byte[] $size
+        $got = 0
+        while ($got -lt $size) {
+            $n = $fs.Read($hb, $got, $size - $got)
+            if ($n -le 0) { break }
+            $got += $n
+        }
+        if ($got -ne $size) { return $st }
+        $jsonLen = [BitConverter]::ToUInt32($hb, 4)
+        $json = [System.Text.Encoding]::UTF8.GetString($hb, 8, $jsonLen)
+        $h = $json | ConvertFrom-Json
+        $st.ok = $true
+
+        $appFiles = $h.files.PSObject.Properties['AppFiles']
+        if ($appFiles) {
+            $jsDir = $appFiles.Value.files.PSObject.Properties['js']
+            if ($jsDir -and $jsDir.Value.files.PSObject.Properties['zh.js']) { $st.zh = $true }
+        }
+        $mainNode = $h.files.PSObject.Properties['main.js']
+        if ($mainNode -and $mainNode.Value -and $mainNode.Value.size -gt 0) {
+            $msz = [int]$mainNode.Value.size
+            if ($msz -lt 1048576) {
+                $mb = New-Object byte[] $msz
+                $fs.Position = [long]($size + 8) + [long]$mainNode.Value.offset
+                $got2 = 0
+                while ($got2 -lt $msz) {
+                    $n2 = $fs.Read($mb, $got2, $msz - $got2)
+                    if ($n2 -le 0) { break }
+                    $got2 += $n2
+                }
+                if ($got2 -eq $msz) {
+                    $mt = [System.Text.Encoding]::UTF8.GetString($mb)
+                    if ($mt -match 'remote-debugging-port') { $st.cdp = $true }
+                    if ($mt -match 'remote-debugging-port\W+(\d{2,5})') { $st.port = [int]$Matches[1] }
+                }
+            }
+        }
+    } catch {
+    } finally {
+        if ($fs) { $fs.Close() }
+    }
+    return $st
+}
+
+function Update-PatchUI {
+    $st = $script:PatchState
+    if (-not $st) { return }
+    if (-not $st.ok) {
+        $lblPatchState.Text = '● 未找到游戏'
+        $lblPatchState.ForeColor = $Danger
+        $btnZh.Enabled = $false; $btnEn.Enabled = $false; $btnRepair.Enabled = $false
+        return
+    }
+    if ($st.zh -and $st.cdp) { $lblPatchState.Text = '● 汉化 · 联动正常'; $lblPatchState.ForeColor = $Accent }
+    elseif ($st.zh) { $lblPatchState.Text = '● 已汉化 · 联动缺失'; $lblPatchState.ForeColor = $Warn }
+    elseif ($st.cdp) { $lblPatchState.Text = '● 英文 · 联动正常'; $lblPatchState.ForeColor = $Muted }
+    else { $lblPatchState.Text = '● 原版 · 未启用联动'; $lblPatchState.ForeColor = $Warn }
+    # 按钮始终可点：重复点会给提示，不靠置灰表达状态（置灰字太暗看不清）
+    $btnZh.Enabled = $true; $btnEn.Enabled = $true; $btnRepair.Enabled = $true
+}
+
+function Show-PatchError($err) {
+    $msg = [string]$err
+    if ($err -and $err.Exception) { $msg = $err.Exception.Message }
+    [System.Windows.Forms.MessageBox]::Show("写入补丁失败：`r`n$msg", '游戏补丁', 'OK', 'Error') | Out-Null
+}
+
+function Invoke-Patch([string]$locale) {
+    $exe = Find-Game
+    if (-not $exe) {
+        [System.Windows.Forms.MessageBox]::Show('没找到游戏安装位置，请先启动一次游戏。', '游戏补丁', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $st = Get-PatchState
+    $script:PatchState = $st
+    if (-not $locale) { $locale = if ($st.zh) { 'zh' } else { 'en' } }
+    if ($locale -eq 'zh' -and $st.zh -and $st.cdp) {
+        [System.Windows.Forms.MessageBox]::Show('游戏已经是「汉化 + 联动」状态，不用重复写入。', '游戏补丁', 'OK', 'Information') | Out-Null
+        return
+    }
+    if ($locale -eq 'en' -and -not $st.zh) {
+        [System.Windows.Forms.MessageBox]::Show('当前已经是英文界面。', '游戏补丁', 'OK', 'Information') | Out-Null
+        return
+    }
+    $node = Find-Node
+    if (-not $node) {
+        [System.Windows.Forms.MessageBox]::Show('找不到 Node.js（需要 Node 16 以上）。', '游戏补丁', 'OK', 'Error') | Out-Null
+        return
+    }
+
+    $gp = Get-GameWindow
+    if ($gp) {
+        $ans = [System.Windows.Forms.MessageBox]::Show("写入补丁需要先退出游戏（游戏关闭时会自动存档）。`r`n现在自动退出并继续吗？", '游戏补丁', 'YesNo', 'Warning')
+        if ($ans -ne 'Yes') { return }
+        try { $gp.CloseMainWindow() | Out-Null } catch { }
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            try { $gp.Refresh() } catch { }
+            if ($gp.HasExited) { break }
+        }
+        if (-not $gp.HasExited) {
+            try { Stop-Process -Id $gp.Id -Force -ErrorAction SilentlyContinue } catch { }
+            Start-Sleep -Seconds 1
+        }
+    }
+
+    $lblPatchState.Text = '● 写入中…'
+    $lblPatchState.ForeColor = $Warn
+    $lblPatchState.Refresh()
+    [System.Windows.Forms.Application]::DoEvents()
+
+    $script:PatchBusy = $true
+    $raw = ''
+    try {
+        $raw = (& $node (Join-Path $Dir 'tools\game-patch.js') 'install' '--game' $exe '--locale' $locale 2>&1 | Out-String)
+    } finally {
+        $script:PatchBusy = $false
+    }
+
+    $r = $null
+    try {
+        $line = $raw -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1
+        if ($line) { $r = $line | ConvertFrom-Json }
+    } catch { }
+
+    $script:PatchState = Get-PatchState
+    Update-PatchUI
+
+    if (-not $r -or -not $r.ok) {
+        $msg = '未知错误'
+        if ($r -and $r.error) { $msg = [string]$r.error }
+        elseif ($raw.Trim()) { $msg = $raw.Trim() }
+        [System.Windows.Forms.MessageBox]::Show("写入补丁失败：`r`n$msg", '游戏补丁', 'OK', 'Error') | Out-Null
+        return
+    }
+
+    if ((Get-DaemonPid) -eq 0) { Start-Daemon }
+
+    $head = if ($locale -eq 'zh') { '汉化完成 ✔' } else { '已切回英文界面 ✔' }
+    $msg = $head + "`r`n`r`n重启游戏后生效。现在启动游戏吗？"
+    if ($r.warning) { $msg = $head + "`r`n`r`n注意：" + [string]$r.warning + "`r`n`r`n现在启动游戏吗？" }
+    $ans = [System.Windows.Forms.MessageBox]::Show($msg, '游戏补丁', 'YesNo', 'Information')
+    if ($ans -eq 'Yes') {
+        try { Start-Process 'steam://rungameid/1399720' } catch {
+            [System.Windows.Forms.MessageBox]::Show('启动游戏失败，请从 Steam 手动启动。', '游戏补丁', 'OK', 'Warning') | Out-Null
+        }
+    }
 }
 
 # ---------- daemon ----------
@@ -1075,6 +1298,14 @@ function Refresh-UI {
         $lblAdvice.Text = '建议：' + $adv
         if ($st.log) { $logBox.Text = ($st.log -join "`r`n"); $logBox.SelectionStart = $logBox.Text.Length; $logBox.ScrollToCaret() }
     } catch { }
+    # 补丁状态 4 秒刷一次（读 asar 头，开销很小）
+    try {
+        $script:Tick = ($script:Tick + 1) % 8
+        if ($script:Tick -eq 0 -and -not $script:PatchBusy) {
+            $script:PatchState = Get-PatchState
+            Update-PatchUI
+        }
+    } catch { }
 }
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -1091,13 +1322,13 @@ $form.Add_FormClosing({
 
 function Update-Layout {
     $footerTop = $form.Height - 44
-    $logBox.Top = 570
-    $logBox.Height = [int][Math]::Max(80, $footerTop - 8 - 570)
+    $logBox.Top = 658
+    $logBox.Height = [int][Math]::Max(80, $footerTop - 8 - 658)
     $btnSnap.Top = [int]$footerTop
     $btnExit.Top = [int]$footerTop
     $btnSnap.BringToFront()
     $btnExit.BringToFront()
 }
 $form.Add_Resize({ Update-Layout })
-$form.Add_Shown({ Refresh-UI; Update-Layout })
+$form.Add_Shown({ Refresh-UI; Update-Layout; $script:PatchState = Get-PatchState; Update-PatchUI })
 [System.Windows.Forms.Application]::Run($form)

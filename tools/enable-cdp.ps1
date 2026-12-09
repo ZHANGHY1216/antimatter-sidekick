@@ -1,8 +1,12 @@
 ﻿param(
-    [switch]$Restore
+    [switch]$Restore,          # 完全还原原版（去掉联动 + 汉化）
+    [switch]$Chinese,          # 联动 + 简体中文
+    [string]$Game = ''         # 游戏目录或 exe，留空则读 config.json / Steam 库
 )
-# Enables the CDP debugging port in the Electron game by patching resources/app.asar.
-# A backup (app.asar.bak) is created; -Restore puts it back.
+# 兼容旧命令行用法；真正的补丁逻辑在 tools/game-patch.js（面板里点按钮效果相同）。
+#   不带参数   → 只开联动（CDP 端口 9333），界面保持英文
+#   -Chinese   → 联动 + 简体中文
+#   -Restore   → 完全还原原版 app.asar
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $CfgPath = Join-Path $Root 'config.json'
@@ -10,17 +14,18 @@ $CfgPath = Join-Path $Root 'config.json'
 function Find-Node {
     $cmd = Get-Command node.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    foreach ($p in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\rea\node-v24.23.0-win-x64\node.exe")) {
+    foreach ($p in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\rea\node-v24.23.0-win-x64\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) {
         if (Test-Path $p) { return $p }
     }
     throw 'Node.js not found. Install Node 16+ or put node.exe on PATH.'
 }
 
-function Find-GameDir {
+function Get-GameArg {
+    if ($Game) { return $Game }
     if (Test-Path $CfgPath) {
         try {
             $c = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($c.gamePath -and (Test-Path $c.gamePath)) { return Split-Path -Parent $c.gamePath }
+            if ($c.gamePath -and (Test-Path $c.gamePath)) { return [string]$c.gamePath }
         } catch { }
     }
     $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
@@ -36,51 +41,37 @@ function Find-GameDir {
     }
     $libs += 'C:\Program Files (x86)\Steam'
     foreach ($lib in $libs) {
-        $d = Join-Path $lib 'steamapps\common\Antimatter Dimensions'
-        if (Test-Path (Join-Path $d 'Antimatter Dimensions.exe')) { return $d }
+        $dir = Join-Path $lib 'steamapps\common\Antimatter Dimensions'
+        if (Test-Path (Join-Path $dir 'Antimatter Dimensions.exe')) { return $dir }
     }
-    throw 'Game folder not found. Launch the assistant once (it writes config.json) or edit config.json manually.'
-}
-
-$gameDir = Find-GameDir
-$res = Join-Path $gameDir 'resources'
-$asar = Join-Path $res 'app.asar'
-$bak = Join-Path $res 'app.asar.bak'
-if (-not (Test-Path $asar)) { throw "app.asar not found: $asar" }
-
-if ($Restore) {
-    if (-not (Test-Path $bak)) { throw "backup not found: $bak" }
-    Copy-Item $bak $asar -Force
-    Write-Host '[OK] restored original app.asar'
-    exit 0
+    throw 'Game folder not found. Launch the assistant once (it writes config.json) or pass -Game <path>.'
 }
 
 if (Get-Process -Name 'Antimatter Dimensions' -ErrorAction SilentlyContinue) {
     throw 'Please close the game first.'
 }
 
-if (-not (Test-Path $bak)) { Copy-Item $asar $bak -Force; Write-Host "[OK] backup: $bak" }
-
 $node = Find-Node
-$tmp = Join-Path $env:TEMP ('ad-sidekick-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-try {
-    & $node (Join-Path $PSScriptRoot 'asar-extract.js') $asar $tmp | Out-Null
-    $mainPath = Join-Path $tmp 'main.js'
-    if (-not (Test-Path $mainPath)) { throw 'main.js not found inside app.asar' }
-    $main = [System.IO.File]::ReadAllText($mainPath, [System.Text.Encoding]::UTF8)
-    if ($main -notmatch 'remote-debugging-port') {
-        $anchor = "const {app, Menu, BrowserWindow, globalShortcut} = require('electron')"
-        $inject = $anchor + "`n`napp.commandLine.appendSwitch('remote-debugging-port', '9333')`napp.commandLine.appendSwitch('remote-allow-origins', '*')`n"
-        $main = $main.Replace($anchor, $inject)
-        [System.IO.File]::WriteAllText($mainPath, $main, (New-Object System.Text.UTF8Encoding($false)))
-    }
-    $out = Join-Path $tmp 'app.asar.new'
-    $map = '{"main.js":"' + ($mainPath -replace '\\', '/') + '"}'
-    & $node (Join-Path $PSScriptRoot 'asar-patch.js') $asar $out $map | Out-Null
-    Copy-Item $out $asar -Force
-    Write-Host '[OK] CDP enabled on port 9333. Start the game again.'
+$tool = Join-Path $PSScriptRoot 'game-patch.js'
+$gameArg = Get-GameArg
+
+if ($Restore) {
+    $out = & $node $tool 'restore' '--game' $gameArg 2>&1 | Out-String
+} else {
+    $locale = if ($Chinese) { 'zh' } else { 'en' }
+    $out = & $node $tool 'install' '--game' $gameArg '--locale' $locale 2>&1 | Out-String
 }
-finally {
-    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+
+$line = $out -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1
+if (-not $line) { throw "patch failed: $out" }
+$r = $line | ConvertFrom-Json
+if (-not $r.ok) { throw "patch failed: $($r.error)" }
+
+if ($Restore) {
+    Write-Host '[OK] 已还原原版 app.asar（联动与汉化都已移除）'
+} elseif ($Chinese) {
+    Write-Host '[OK] 联动 + 简体中文已写入。重启游戏生效。'
+} else {
+    Write-Host '[OK] 联动已写入（界面保持英文）。重启游戏生效。'
 }
+if ($r.warning) { Write-Host "[!] $($r.warning)" }

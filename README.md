@@ -19,6 +19,7 @@
 | 自动 | 买维度、维度提升、星系、献祭、大坍缩（默认关） |
 | 参数 | ⚙ 打开策略参数（见下） |
 | 工具 | 备份存档 / 恢复备份 / 资料 / 清理缓存 |
+| 补丁 | 一键汉化游戏 / 还原英文 / 重装补丁（见下） |
 | 吸附 | 点一次贴到游戏右边（0 缝隙），不置顶、不轮询 |
 
 ## 资料面板（挑战 / 成就 / 攻略）
@@ -65,26 +66,68 @@ wscript .\start.vbs                                               # 启动
 
 首次运行自动探测游戏与 Node 路径，写入 `config.json`。
 
-## 开启 CDP（必需）
+## 游戏补丁：联动 + 汉化
+
+![游戏补丁](docs/patch.png)
+
+面板最下方的「游戏补丁」一栏，状态会实时显示当前是 `汉化 · 联动正常` /
+`英文 · 联动正常` / `原版 · 未启用联动`。
+
+| 按钮 | 作用 |
+| --- | --- |
+| 汉化游戏 | 写入**联动**（CDP 调试端口）+ **简体中文**，一次性完成 |
+| 还原英文 | 只保留联动，界面切回英文（面板照常可用） |
+| 重装补丁 | 用当前语言重写一次，Steam 更新后点它修复 |
+
+点击后如果游戏正在运行，面板会问是否自动退出（游戏关闭时会自己存档），
+写完询问是否立刻重启游戏，一条链路做完。
+
+**做了什么**：只改 `resources/app.asar` 这一个文件——
+
+1. `main.js` 顶部加一行开关，打开 `127.0.0.1:9333` 调试端口（面板靠它读写游戏状态）
+2. `AppFiles/js/zh.js` 放一份汉化脚本，`index.html` 里 `</head>` 前挂一个
+   `<script defer src="js/zh.js">`（`lang="zh-CN"`、标题也一起换掉）
+
+**不会**动你的存档、不改游戏数值、不联网。
+
+**原版快照**：第一次打补丁时会生成 `resources/app.asar.orig`（约 68MB）。
+- 「还原英文」= 从快照重建 + 只加联动，所以随时能来回切
+- 想要 100% 原版（连联动也不要）：命令行 `tools\enable-cdp.ps1 -Restore`
+- 磁盘紧张时删掉 `app.asar.orig` 也能玩，但之后就**没法一键还原**了
+
+**Steam 更新会覆盖 `app.asar`**，更新后汉化和联动都会失效，回来点一次「重装补丁」即可
+（快照会自动复用，不会重复占空间）。
+
+命令行等价操作：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\enable-cdp.ps1
-# 还原：
-powershell -ExecutionPolicy Bypass -File .\tools\enable-cdp.ps1 -Restore
+powershell -ExecutionPolicy Bypass -File .\tools\enable-cdp.ps1            # 只开联动（英文）
+powershell -ExecutionPolicy Bypass -File .\tools\enable-cdp.ps1 -Chinese   # 联动 + 汉化
+powershell -ExecutionPolicy Bypass -File .\tools\enable-cdp.ps1 -Restore   # 彻底还原
 ```
 
-只改 `resources/app.asar` 里的 `main.js`（加一行 `--remote-debugging-port=9333`），
-原文件备份为 `app.asar.bak`。Steam 更新游戏后需要重新执行一次。
+### 汉化说明
+
+- 词典约 2000 条，来自社区中文版译文与游戏英文原文的对照，逐条校对后内置在
+  `assets/zh.js`；游戏更新新增的词条会保持英文显示，不影响运行
+- 翻译方式是**运行时文本层**：`MutationObserver` 监听 DOM 变化后替换文本与
+  `title/placeholder/aria-label`，所以弹窗、通知、动态数字都能跟上
+- 带变量的句子（「每秒 X 反物质」「需要 X」等）走规则匹配，数字原样保留
+- 代码编辑器、输入框、脚本窗口不翻译（避免破坏功能）
+- 不完美：少量长段落和成就描述仍是英文，属于已知限制
 
 ## 目录
 
 ```
-panel.ps1              WinForms 面板（界面 / 吸附 / 控制 / 参数 / 资料）
+panel.ps1              WinForms 面板（界面 / 吸附 / 控制 / 参数 / 资料 / 补丁）
 agent-daemon.js        守护进程（CDP 读写 + 策略 + 备份 + 挑战/成就）
 cdp.js                 极简 CDP 客户端
 start.vbs              无窗口启动器
 install-shortcut.ps1   桌面快捷方式（支持 -Remove）
-tools/                 给游戏开 CDP 端口的补丁工具
+assets/zh.js           汉化脚本（词典 + 运行时翻译引擎）
+tools/game-patch.js    补丁核心：重打包 app.asar（联动 + 汉化 / 还原）
+tools/enable-cdp.ps1   命令行包装（面板按钮之外的备用入口）
+tools/asar-*.js        app.asar 解包 / 打补丁
 config.json            自动生成的路径配置
 control.json           控制参数（含策略参数与一次性命令）
 status.json            状态快照（原子写入）
@@ -104,6 +147,16 @@ backups/               存档备份（最多保留 20 份）
 - 第三方工具，与游戏作者无关；自动化会改变游戏节奏与成就时间
 - 备份的是游戏导出的存档字符串，等价于游戏内「导出存档」
 - 不收集数据、不联网（除启动游戏时的 `steam://`）
+- 打补丁会改写游戏的 `app.asar`（单机游戏，风险自担）；出问题用「重装补丁」或
+  `enable-cdp.ps1 -Restore` 恢复
+
+## 开发者注意
+
+- `*.ps1` 必须带 UTF-8 BOM，否则 PowerShell 5.1 会按 GBK 读、中文全乱。
+  用编辑器保存后如果面板起不来，跑一次：
+  `powershell -ExecutionPolicy Bypass -File .\tools\fix-bom.ps1`
+- `assets/zh.js` 是词典 + 运行时翻译引擎的合并脚本，改词条直接改这个文件
+- `resources/app.asar.orig`（约 68MB）是原版快照，删掉后无法一键还原
 
 ## License
 
