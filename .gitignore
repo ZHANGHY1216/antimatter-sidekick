@@ -12,6 +12,8 @@ backups/
 err.txt
 panel-err*.txt
 /preview*.png
+/params.png
+probe.js
 
 # os
 Thumbs.db
