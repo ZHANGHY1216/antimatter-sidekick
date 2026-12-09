@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # single instance guard (named mutex)
 $script:PanelMutex = New-Object System.Threading.Mutex($false, 'Local\ADPanelMutex')
 if (-not $script:PanelMutex.WaitOne(0)) { exit }

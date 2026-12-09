@@ -487,7 +487,7 @@ async function tick() {
     st.advice = buildAdvice(st, c);
     failCount = 0;
 
-    if (s.req && !s.req.ok) {
+    if (s.req && !s.req.ok && !(s.infinities > 0)) {
       const left = Math.max(0, s.req.amount - s.req.have);
       const cost = Number(s.req.cost);
       const rate = Number(s.rate);
