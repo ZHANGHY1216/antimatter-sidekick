@@ -33,7 +33,7 @@ process.on('SIGTERM', () => { cleanup(); process.exit(0); });
 process.on('unhandledRejection', e => { try { log('unhandledRejection: ' + (e && e.message ? e.message : e)); } catch (_) {} });
 
 
-const DEFAULTS = { auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false, interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, boostLimit: 0, galaxyLimit: 0, autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0 };
+const DEFAULTS = { auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false, interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, abMode: 'on', chKind: 'normal', chId: 1, chAction: 'start', boostLimit: 0, galaxyLimit: 0, autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0 };
 
 function readControl() {
   try { return Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(CONTROL, 'utf8'))); }
@@ -83,7 +83,23 @@ const STATE = `(() => {
     canBoost: (() => { try { return !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied); } catch (e) { return false; } })(),
     canGalaxy: (() => { try { return !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied); } catch (e) { return false; } })(),
     canSac: (() => { try { return Sacrifice.canSacrifice === true; } catch (e) { return false; } })(),
-    canCrunch: (() => { try { return Player.canCrunch === true; } catch (e) { return false; } })()
+    canCrunch: (() => { try { return Player.canCrunch === true; } catch (e) { return false; } })(),
+    challenge: (() => { try { return { normal: player.challenge.normal.current, infinity: player.challenge.infinity.current }; } catch (e) { return { normal: 0, infinity: 0 }; } })(),
+    chN: (() => { const o = []; for (let i = 1; i <= 12; i++) { try { const x = NormalChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
+    chI: (() => { const o = []; for (let i = 1; i <= 8; i++) { try { const x = InfinityChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
+    ach: (() => {
+      const now = Date.now();
+      if (!window.__adAch || now - (window.__adAchT || 0) > 5000) {
+        const out = [];
+        try {
+          for (const a of Achievements.all) {
+            if (!a.isUnlocked) { out.push({ id: a.id, name: a.config.name, desc: String(a.config.description || '') }); if (out.length >= 8) break; }
+          }
+        } catch (e) {}
+        window.__adAch = out; window.__adAchT = now;
+      }
+      return window.__adAch;
+    })()
   });
 })()`;
 
@@ -196,9 +212,9 @@ function buildAdvice(s) {
   return '继续买维度，等提升';
 }
 
-async function doCommand(c, cmd) {
+async function doCommand(conn, cmd, ctl) {
   if (cmd === 'backup') {
-    const save = await c.evaluate('GameStorage.exportModifiedSave()');
+    const save = await conn.evaluate('GameStorage.exportModifiedSave()');
     if (!save || typeof save !== 'string') throw new Error('导出失败');
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -221,7 +237,7 @@ async function doCommand(c, cmd) {
     if (!files.length) throw new Error('还没有备份');
     const latest = files[files.length - 1];
     const data = fs.readFileSync(path.join(BACKUP_DIR, latest), 'utf8');
-    await c.evaluate(`GameStorage.import(${JSON.stringify(data)})`);
+    await conn.evaluate(`GameStorage.import(${JSON.stringify(data)})`);
     log('已恢复备份 ' + latest);
     return { ok: true, msg: '已恢复：' + latest };
   }
@@ -241,12 +257,65 @@ async function doCommand(c, cmd) {
     return { ok: true, msg: `已清理：删除 ${removed} 份旧备份并清空日志` };
   }
   if (cmd === 'autobuyers') {
-    await c.evaluate('(() => { try { player.auto.autobuyersOn = true; } catch (e) {} return true; })()');
+    if (ctl.abMode === 'tune') {
+      const r = await conn.evaluate(`(() => {
+        const A = player.auto;
+        A.autobuyersOn = true;
+        let n = 0;
+        try {
+          A.antimatterDims.all.forEach(d => {
+            d.isActive = true;
+            d.mode = AUTOBUYER_MODE.BUY_MAX;
+            d.bulk = 1e9;
+            if (d.interval > 100) d.interval = 100;
+            n++;
+          });
+        } catch (e) {}
+        try { A.tickspeed.isActive = true; A.tickspeed.mode = AUTOBUYER_MODE.BUY_MAX; if (A.tickspeed.interval > 100) A.tickspeed.interval = 100; } catch (e) {}
+        try { A.dimBoost.isActive = true; A.dimBoost.limitDimBoosts = false; A.dimBoost.buyMaxInterval = 0; } catch (e) {}
+        try { A.galaxy.isActive = true; A.galaxy.limitGalaxies = false; A.galaxy.buyMax = true; A.galaxy.buyMaxInterval = 0; } catch (e) {}
+        try { A.bigCrunch.isActive = true; } catch (e) {}
+        return n;
+      })()`);
+      log('已优化自动购买器：' + r + ' 个维度设为购买最大');
+      return { ok: true, msg: '已优化 ' + r + ' 个维度自动购买器' };
+    }
+    await conn.evaluate('(() => { try { player.auto.autobuyersOn = true; } catch (e) {} return true; })()');
     log('已开启全部自动购买器');
     return { ok: true, msg: '已开启全部自动购买器' };
   }
+  if (cmd === 'challenge') {
+    const kind = ctl.chKind === 'infinity' ? 'infinity' : 'normal';
+    const id = Math.max(1, Number(ctl.chId) || 1);
+    const cls = kind === 'infinity' ? 'InfinityChallenge' : 'NormalChallenge';
+    if (ctl.chAction === 'exit') {
+      const expr = `(() => {
+        const cur = player.challenge.normal.current || player.challenge.infinity.current || 0;
+        const C = player.challenge.normal.current ? NormalChallenge : InfinityChallenge;
+        if (!cur) return 'none';
+        const x = C(cur);
+        if (!x || !x.isRunning) return 'none';
+        x.exit();
+        return 'exited:' + cur;
+      })()`;
+      const r = await conn.evaluate(expr);
+      log('退出挑战 -> ' + r);
+      return { ok: true, msg: '退出挑战：' + r };
+    }
+    const expr = `(() => {
+      const x = ${cls}(${id});
+      if (!x) return 'missing';
+      if (!x.isUnlocked) return 'locked';
+      if (x.isRunning) return 'running';
+      x.start();
+      return 'started';
+    })()`;
+    const r = await conn.evaluate(expr);
+    log('进入挑战 ' + kind + ' ' + id + ' -> ' + r);
+    return { ok: r === 'started', msg: '挑战 ' + id + '：' + r };
+  }
   if (cmd === 'reload') {
-    await c.evaluate('location.reload()');
+    await conn.evaluate('location.reload()');
     return { ok: true, msg: '已刷新页面' };
   }
   return { ok: false, msg: '未知命令' };
@@ -260,6 +329,7 @@ async function tick() {
     const s = JSON.parse(await cc.evaluate(STATE));
     st = Object.assign(st, { connected: true, am: s.am, rate: s.rate, boosts: s.boosts, galaxies: s.galaxies, req: s.req,
       canBoost: s.canBoost, canGalaxy: s.canGalaxy, canSac: s.canSac, canCrunch: s.canCrunch, dims: s.dims });
+    st.challenge = s.challenge; st.chN = s.chN; st.chI = s.chI; st.ach = s.ach;
     st.advice = buildAdvice(s);
     failCount = 0;
 
@@ -279,7 +349,7 @@ async function tick() {
     if (c.cmd && c.cmdId && c.cmdId !== lastCmd) {
       lastCmd = c.cmdId;
       try {
-        cmdResult = Object.assign({ id: c.cmdId }, await doCommand(cc, c.cmd));
+        cmdResult = Object.assign({ id: c.cmdId }, await doCommand(cc, c.cmd, c));
       } catch (e) {
         cmdResult = { id: c.cmdId, ok: false, msg: e.message };
         log('命令失败: ' + e.message);

@@ -104,6 +104,11 @@ $script:GalaxyLimit = 0
 $script:AutoTicks = $true
 $script:SaveMode = $false
 $script:SaveFactor = 3
+$script:AbMode = 'on'
+$script:ChKind = 'normal'
+$script:ChId = 1
+$script:ChAction = 'start'
+$script:LastStatus = $null
 try {
     $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -ne $c0.cmdId) { $script:CmdId = [int]$c0.cmdId }
@@ -114,6 +119,10 @@ try {
     if ($null -ne $c0.autoTickspeed) { $script:AutoTicks = [bool]$c0.autoTickspeed }
     if ($null -ne $c0.saveMode) { $script:SaveMode = [bool]$c0.saveMode }
     if ($null -ne $c0.saveFactor) { $script:SaveFactor = [double]$c0.saveFactor }
+    if ($c0.abMode) { $script:AbMode = [string]$c0.abMode }
+    if ($c0.chKind) { $script:ChKind = [string]$c0.chKind }
+    if ($null -ne $c0.chId) { $script:ChId = [int]$c0.chId }
+    if ($c0.chAction) { $script:ChAction = [string]$c0.chAction }
 } catch { }
 $script:GoalPct = 0.0
 
@@ -127,6 +136,8 @@ function Write-Control {
             boostLimit = [int]$script:BoostLimit; galaxyLimit = [int]$script:GalaxyLimit
             autoTickspeed = [bool]$script:AutoTicks; saveMode = [bool]$script:SaveMode
             saveFactor = [double]$script:SaveFactor
+            abMode = [string]$script:AbMode
+            chKind = [string]$script:ChKind; chId = [int]$script:ChId; chAction = [string]$script:ChAction
             cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
         }
         $json = $obj | ConvertTo-Json -Compress
@@ -503,8 +514,8 @@ $btnRestore = New-Tool '恢复备份' 126 {
     $ans = [System.Windows.Forms.MessageBox]::Show('确定用最新备份覆盖当前存档吗？', '恢复存档', 'YesNo', 'Warning')
     if ($ans -eq 'Yes') { Send-Command 'restore' }
 }
-$btnGuide = New-Tool '攻略速查' 238 {
-    Show-Guide
+$btnGuide = New-Tool '资料' 238 {
+    Show-Info
 }
 $btnClean = New-Tool '清理缓存' 350 {
     Send-Command 'clean'
@@ -619,68 +630,248 @@ $watchdog.Add_Tick({
 })
 $watchdog.Start()
 
-# ---------- guide window ----------
-function Show-Guide {
+# ---------- info window (challenges / achievements / guide) ----------
+function Show-Info {
     $g = New-Object System.Windows.Forms.Form
-    $g.Text = '反物质维度 · 攻略速查'
-    $g.Size = New-Object System.Drawing.Size(560, 620)
+    $g.Text = '反物质维度 · 资料'
+    $g.Size = New-Object System.Drawing.Size(640, 660)
     $g.BackColor = $Bg
     $g.ForeColor = $Text
-    $g.StartPosition = 'CenterScreen'
+    $g.StartPosition = 'CenterParent'
     $g.FormBorderStyle = 'FixedToolWindow'
     $g.TopMost = $false
+    $g.ShowInTaskbar = $false
 
-    $tb = New-Object System.Windows.Forms.TextBox
-    $tb.Multiline = $true
-    $tb.ReadOnly = $true
-    $tb.ScrollBars = 'Vertical'
-    $tb.BorderStyle = 'None'
-    $tb.BackColor = $Bg
-    $tb.ForeColor = $Text
-    $tb.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
-    $tb.Dock = 'Fill'
-    $tb.Text = @"
-【当前阶段：无限之前】
-1. 只买维度、计数频率；产量卡住就买维度提升（20 个当前最高维度）。
-2. 维度提升优先，其次星系（80 个第 8 维度），献祭在 5 次提升后解锁。
-3. 反物质到 1.8e308 就可以大坍缩拿第一个无限点数（IP）。
+    $nav = @{}
+    $panels = @{}
+    $navDefs = @(@('挑战', 0), @('成就', 1), @('攻略', 2))
+
+    $content = New-Object System.Windows.Forms.Panel
+    $content.Location = New-Object System.Drawing.Point(112, 12)
+    $content.Size = New-Object System.Drawing.Size(510, 556)
+    $content.BackColor = $Bg
+    $g.Controls.Add($content)
+
+
+
+    foreach ($d in $navDefs) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $d[0]
+        $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+        $b.FlatStyle = 'Flat'
+        $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.BorderColor = $Line
+        $b.BackColor = $Card
+        $b.ForeColor = $Muted
+        $b.Location = New-Object System.Drawing.Point(12, (12 + $d[1] * 46))
+        $b.Size = New-Object System.Drawing.Size(90, 40)
+        $b.Cursor = 'Hand'
+        $b.Tag = $d[1]
+        $g.Controls.Add($b)
+        $nav[$d[1]] = $b
+
+        $p = New-Object System.Windows.Forms.Panel
+        $p.Location = New-Object System.Drawing.Point(0, 0)
+        $p.Size = New-Object System.Drawing.Size(510, 556)
+        $p.BackColor = $Bg
+        $p.Visible = $false
+        $content.Controls.Add($p)
+        $panels[$d[1]] = $p
+    }
+
+    # ---- challenges ----
+    $pChal = $panels[0]
+    $st = $script:LastStatus
+    $curN = 0; $curI = 0
+    $nStates = @(); $iStates = @()
+    if ($st) {
+        if ($null -ne $st.challenge) { $curN = [int]$st.challenge.normal; $curI = [int]$st.challenge.infinity }
+        if ($st.chN) { $nStates = @($st.chN) }
+        if ($st.chI) { $iStates = @($st.chI) }
+    }
+
+    $lblCur = New-Object System.Windows.Forms.Label
+    $lblCur.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+    $lblCur.ForeColor = $Text
+    $lblCur.AutoSize = $false
+    $lblCur.Location = New-Object System.Drawing.Point(4, 4)
+    $lblCur.Size = New-Object System.Drawing.Size(500, 24)
+    $curText = '当前：无挑战'
+    if ($curN -gt 0) { $curText = "当前：普通挑战 $curN" }
+    if ($curI -gt 0) { $curText = "当前：无限挑战 $curI" }
+    $lblCur.Text = $curText
+    $pChal.Controls.Add($lblCur)
+
+    $capN = New-Object System.Windows.Forms.Label
+    $capN.Text = '普通挑战（C1–C12）'
+    $capN.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+    $capN.ForeColor = $Muted
+    $capN.AutoSize = $true
+    $capN.Location = New-Object System.Drawing.Point(4, 40)
+    $pChal.Controls.Add($capN)
+
+    for ($i = 1; $i -le 12; $i++) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = "C$i"
+        $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+        $b.FlatStyle = 'Flat'
+        $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.BorderColor = $Line
+        $b.BackColor = $Card
+        $b.ForeColor = $Text
+        $unlocked = $true; $done = $false
+        if ($nStates.Count -ge $i) { $unlocked = [bool]$nStates[$i - 1].u; $done = [bool]$nStates[$i - 1].c }
+        if (-not $unlocked) { $b.Enabled = $false; $b.ForeColor = $Muted }
+        elseif ($done) { $b.ForeColor = $Accent }
+        $col = ($i - 1) % 4; $row = [math]::Floor(($i - 1) / 4)
+        $b.Location = New-Object System.Drawing.Point((4 + $col * 124), (64 + $row * 42))
+        $b.Size = New-Object System.Drawing.Size(116, 34)
+        $b.Cursor = 'Hand'
+        $id = $i
+        $b.Add_Click({ $ans = [System.Windows.Forms.MessageBox]::Show("进入普通挑战 C$id？会立即重置当前进度，建议先备份。", "确认进入挑战", "YesNo", "Warning"); if ($ans -eq "Yes") { $script:ChKind = 'normal'; $script:ChId = $id; $script:ChAction = 'start'; Send-Command 'challenge' } }.GetNewClosure())
+        $pChal.Controls.Add($b)
+    }
+
+    $capI = New-Object System.Windows.Forms.Label
+    $capI.Text = '无限挑战（IC1–IC8）'
+    $capI.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+    $capI.ForeColor = $Muted
+    $capI.AutoSize = $true
+    $capI.Location = New-Object System.Drawing.Point(4, 200)
+    $pChal.Controls.Add($capI)
+
+    for ($i = 1; $i -le 8; $i++) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = "IC$i"
+        $b.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+        $b.FlatStyle = 'Flat'
+        $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.BorderColor = $Line
+        $b.BackColor = $Card
+        $b.ForeColor = $Text
+        $unlocked = $true; $done = $false
+        if ($iStates.Count -ge $i) { $unlocked = [bool]$iStates[$i - 1].u; $done = [bool]$iStates[$i - 1].c }
+        if (-not $unlocked) { $b.Enabled = $false; $b.ForeColor = $Muted }
+        elseif ($done) { $b.ForeColor = $Accent }
+        $col = ($i - 1) % 4; $row = [math]::Floor(($i - 1) / 4)
+        $b.Location = New-Object System.Drawing.Point((4 + $col * 124), (224 + $row * 42))
+        $b.Size = New-Object System.Drawing.Size(116, 34)
+        $b.Cursor = 'Hand'
+        $id = $i
+        $b.Add_Click({ $ans = [System.Windows.Forms.MessageBox]::Show("进入无限挑战 IC$id？会立即重置当前进度。", "确认进入挑战", "YesNo", "Warning"); if ($ans -eq "Yes") { $script:ChKind = 'infinity'; $script:ChId = $id; $script:ChAction = 'start'; Send-Command 'challenge' } }.GetNewClosure())
+        $pChal.Controls.Add($b)
+    }
+
+    $btnExit = New-Object System.Windows.Forms.Button
+    $btnExit.Text = '退出当前挑战'
+    $btnExit.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $btnExit.FlatStyle = 'Flat'
+    $btnExit.FlatAppearance.BorderSize = 1
+    $btnExit.FlatAppearance.BorderColor = $Warn
+    $btnExit.BackColor = $Card
+    $btnExit.ForeColor = $Warn
+    $btnExit.Location = New-Object System.Drawing.Point(4, 330)
+    $btnExit.Size = New-Object System.Drawing.Size(160, 36)
+    $btnExit.Cursor = 'Hand'
+    $btnExit.Enabled = ($curN -gt 0 -or $curI -gt 0)
+    $btnExit.Add_Click({ $script:ChAction = 'exit'; Send-Command 'challenge' })
+    $pChal.Controls.Add($btnExit)
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = '绿字 = 已完成，灰字 = 未解锁。进入挑战会立即重置当前进度，建议先备份。'
+    $hint.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+    $hint.ForeColor = $Muted
+    $hint.AutoSize = $false
+    $hint.Location = New-Object System.Drawing.Point(4, 378)
+    $hint.Size = New-Object System.Drawing.Size(500, 40)
+    $pChal.Controls.Add($hint)
+
+    # ---- achievements ----
+    $pAch = $panels[1]
+    $achText = '（暂无数据）'
+    if ($st -and $st.ach -and $st.ach.Count -gt 0) {
+        $lines = @()
+        foreach ($a in $st.ach) {
+            $lines += ("• " + $a.name + "`r`n   " + $a.desc)
+        }
+        $achText = $lines -join "`r`n`r`n"
+    }
+    $tbAch = New-Object System.Windows.Forms.TextBox
+    $tbAch.Multiline = $true
+    $tbAch.ReadOnly = $true
+    $tbAch.ScrollBars = 'Vertical'
+    $tbAch.BorderStyle = 'None'
+    $tbAch.BackColor = $Bg
+    $tbAch.ForeColor = $Text
+    $tbAch.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+    $tbAch.Dock = 'Fill'
+    $tbAch.Text = $achText
+    $pAch.Controls.Add($tbAch)
+
+    # ---- guide ----
+    $pGuide = $panels[2]
+    $tbGuide = New-Object System.Windows.Forms.TextBox
+    $tbGuide.Multiline = $true
+    $tbGuide.ReadOnly = $true
+    $tbGuide.ScrollBars = 'Vertical'
+    $tbGuide.BorderStyle = 'None'
+    $tbGuide.BackColor = $Bg
+    $tbGuide.ForeColor = $Text
+    $tbGuide.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+    $tbGuide.Dock = 'Fill'
+    $tbGuide.Text = @"
+【无限之前】
+1. 买维度、计数频率；产量卡住就买维度提升（20 个当前最高维度）。
+2. 能买星系先买星系（它会重置维度提升）。
+3. 献祭在 5 次提升后解锁，倍率高时再献，别卡在提升/星系前。
+4. 反物质到 1.8e308 大坍缩拿第一个无限点数。
 
 【无限阶段】
-1. IP 先买「无限升级」，再解锁自动购买器（8 个维度 + 计数频率 + 提升 + 星系 + 大坍缩）。
-2. 自动购买器里：维度设为「购买最大」，间隔能升级就升。
-3. 打破无限后 IP 收益改为按 log 计算，可以反复大坍缩刷 IP。
+1. IP 先买无限升级，再解锁自动购买器。
+2. 自动购买器：维度设购买最大，间隔能升就升。
+3. 打破无限后 IP 按 log 计算，可反复大坍缩刷 IP。
 
 【永恒阶段】
-1. 时间研究（Time Study）按攻略树点，优先 TS11/21/22/31/32/41/42。
-2. 永恒挑战（EC）按 EC1→EC12 顺序做，做不过先刷 EP。
-3. 自动机（Automator）在现实阶段解锁，可脚本化。
+1. 时间研究优先 TS11/21/22/31/32/41/42。
+2. 永恒挑战 EC1→EC12，打不过先刷 EP。
+3. 自动机在现实阶段解锁。
 
 【通用技巧】
-- 卡键：按住数字键买维度；H 技巧：按住按钮再按 H。
-- 离线进度在选项里，现实后离线收益很大。
-- 每次重置前先备份存档（本助手有备份按钮）。
-
-【本助手能做的】
-- 自动买维度 / 提升 / 星系 / 献祭 / 大坍缩
-- 存档备份与恢复
-- 目标进度与预计时间
+- 按住数字键买维度；按住按钮再按 H 可以「卡键」。
+- 备份按钮在面板工具区，重置前先备一份。
 "@
-    $g.Controls.Add($tb)
+    $pGuide.Controls.Add($tbGuide)
 
-    $btn = New-Object System.Windows.Forms.Button
-    $btn.Text = '关闭'
-    $btn.Dock = 'Bottom'
-    $btn.Height = 36
-    $btn.FlatStyle = 'Flat'
-    $btn.BackColor = $Card
-    $btn.ForeColor = $Text
-    $btn.Add_Click({ $g.Close() })
-    $g.Controls.Add($btn)
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = '关闭'
+    $btnClose.FlatStyle = 'Flat'
+    $btnClose.FlatAppearance.BorderSize = 1
+    $btnClose.FlatAppearance.BorderColor = $Line
+    $btnClose.BackColor = $Card
+    $btnClose.ForeColor = $Text
+    $btnClose.Location = New-Object System.Drawing.Point(500, 580)
+    $btnClose.Size = New-Object System.Drawing.Size(112, 34)
+    $btnClose.Cursor = 'Hand'
+    $btnClose.Add_Click({ $g.Close() })
+    $g.Controls.Add($btnClose)
 
+    for ($i = 0; $i -lt 3; $i++) {
+        $idx = $i
+        $nav[$i].Add_Click({
+            for ($k = 0; $k -lt 3; $k++) { $panels[$k].Visible = ($k -eq $idx) }
+            for ($k = 0; $k -lt 3; $k++) {
+                if ($k -eq $idx) { $nav[$k].BackColor = $AccentDim; $nav[$k].ForeColor = $Accent }
+                else { $nav[$k].BackColor = $Card; $nav[$k].ForeColor = $Muted }
+            }
+        }.GetNewClosure())
+    }
+    for ($k = 0; $k -lt 3; $k++) { $panels[$k].Visible = ($k -eq 0) }
+    $nav[0].BackColor = $AccentDim; $nav[0].ForeColor = $Accent
     $g.ShowDialog($form) | Out-Null
 }
 
 # ---------- strategy params dialog ----------
+
 function Show-Params {
         $f = New-Object System.Windows.Forms.Form
     $f.Text = '策略参数'
@@ -772,17 +963,29 @@ function Show-Params {
     $f.Controls.Add($n4)
     L '≤ 当前反物质 × 倍数' 240 260 150 $Muted | Out-Null
 
-    $btnAuto = New-Object System.Windows.Forms.Button
-    $btnAuto.Text = '开启全部自动购买器'
-    $btnAuto.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
-    $btnAuto.FlatStyle = 'Flat'
-    $btnAuto.FlatAppearance.BorderSize = 1
-    $btnAuto.FlatAppearance.BorderColor = $Accent
-    $btnAuto.BackColor = $AccentDim; $btnAuto.ForeColor = $Accent
-    $btnAuto.Location = New-Object System.Drawing.Point(18, 300); $btnAuto.Size = New-Object System.Drawing.Size(180, 34)
-    $btnAuto.Cursor = 'Hand'
-    $btnAuto.Add_Click({ Send-Command 'autobuyers' })
-    $f.Controls.Add($btnAuto)
+    $btnOn = New-Object System.Windows.Forms.Button
+    $btnOn.Text = '一键开启'
+    $btnOn.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $btnOn.FlatStyle = 'Flat'
+    $btnOn.FlatAppearance.BorderSize = 1
+    $btnOn.FlatAppearance.BorderColor = $Accent
+    $btnOn.BackColor = $AccentDim; $btnOn.ForeColor = $Accent
+    $btnOn.Location = New-Object System.Drawing.Point(18, 300); $btnOn.Size = New-Object System.Drawing.Size(120, 34)
+    $btnOn.Cursor = 'Hand'
+    $btnOn.Add_Click({ $script:AbMode = 'on'; Send-Command 'autobuyers' })
+    $f.Controls.Add($btnOn)
+
+    $btnTune = New-Object System.Windows.Forms.Button
+    $btnTune.Text = '优化配置（购买最大）'
+    $btnTune.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+    $btnTune.FlatStyle = 'Flat'
+    $btnTune.FlatAppearance.BorderSize = 1
+    $btnTune.FlatAppearance.BorderColor = $Accent
+    $btnTune.BackColor = $Card; $btnTune.ForeColor = $Accent
+    $btnTune.Location = New-Object System.Drawing.Point(146, 300); $btnTune.Size = New-Object System.Drawing.Size(170, 34)
+    $btnTune.Cursor = 'Hand'
+    $btnTune.Add_Click({ $script:AbMode = 'tune'; Send-Command 'autobuyers' })
+    $f.Controls.Add($btnTune)
 
     $btnSave = New-Object System.Windows.Forms.Button
     $btnSave.Text = '保存'
@@ -836,6 +1039,7 @@ function Refresh-UI {
         $json = [System.IO.File]::ReadAllText($StatusPath, [System.Text.Encoding]::UTF8)
         if (-not $json) { return }
         $st = $json | ConvertFrom-Json
+        $script:LastStatus = $st
         if ($st.connected) {
             $statusDot.ForeColor = $Accent
             $statusText.Text = if ($st.auto) { '运行中' } else { '仅观察' }
