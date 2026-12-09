@@ -97,9 +97,23 @@ $script:Order = 'high'
 $script:Interval = 400
 $script:Cmd = ''
 $script:CmdId = 0
+$script:Priority = 'galaxy'
+$script:SacThreshold = 1.8
+$script:BoostLimit = 0
+$script:GalaxyLimit = 0
+$script:AutoTicks = $true
+$script:SaveMode = $false
+$script:SaveFactor = 3
 try {
     $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -ne $c0.cmdId) { $script:CmdId = [int]$c0.cmdId }
+    if ($c0.priority) { $script:Priority = [string]$c0.priority }
+    if ($null -ne $c0.sacThreshold) { $script:SacThreshold = [double]$c0.sacThreshold }
+    if ($null -ne $c0.boostLimit) { $script:BoostLimit = [int]$c0.boostLimit }
+    if ($null -ne $c0.galaxyLimit) { $script:GalaxyLimit = [int]$c0.galaxyLimit }
+    if ($null -ne $c0.autoTickspeed) { $script:AutoTicks = [bool]$c0.autoTickspeed }
+    if ($null -ne $c0.saveMode) { $script:SaveMode = [bool]$c0.saveMode }
+    if ($null -ne $c0.saveFactor) { $script:SaveFactor = [double]$c0.saveFactor }
 } catch { }
 $script:GoalPct = 0.0
 
@@ -109,6 +123,10 @@ function Write-Control {
             auto = [bool]$script:Auto; buy = [bool]$script:Buy; boost = [bool]$script:Boost
             galaxy = [bool]$script:Galaxy; sacrifice = [bool]$script:Sac; crunch = [bool]$script:Crunch
             interval = [int]$script:Interval; order = [string]$script:Order
+            priority = [string]$script:Priority; sacThreshold = [double]$script:SacThreshold
+            boostLimit = [int]$script:BoostLimit; galaxyLimit = [int]$script:GalaxyLimit
+            autoTickspeed = [bool]$script:AutoTicks; saveMode = [bool]$script:SaveMode
+            saveFactor = [double]$script:SaveFactor
             cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
         }
         $json = $obj | ConvertTo-Json -Compress
@@ -439,10 +457,25 @@ $cmbOrder.BackColor = $Card
 $cmbOrder.ForeColor = $Text
 $cmbOrder.Items.AddRange(@('高维优先', '低维优先'))
 $cmbOrder.SelectedIndex = 0
-$cmbOrder.Location = New-Object System.Drawing.Point(276, 482)
-$cmbOrder.Size = New-Object System.Drawing.Size(178, 26)
+$cmbOrder.Location = New-Object System.Drawing.Point(268, 482)
+$cmbOrder.Size = New-Object System.Drawing.Size(140, 26)
 $cmbOrder.Add_SelectedIndexChanged({ $script:Order = if ($cmbOrder.SelectedIndex -eq 1) { 'low' } else { 'high' }; Write-Control })
 $border.Controls.Add($cmbOrder)
+
+$btnParams = New-Object System.Windows.Forms.Button
+$btnParams.Text = '⚙ 参数'
+$btnParams.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9)
+$btnParams.FlatStyle = 'Flat'
+$btnParams.FlatAppearance.BorderSize = 1
+$btnParams.FlatAppearance.BorderColor = $Line
+$btnParams.BackColor = $Card
+$btnParams.ForeColor = $Accent
+$btnParams.Location = New-Object System.Drawing.Point(414, 482)
+$btnParams.Size = New-Object System.Drawing.Size(40, 26)
+$btnParams.Anchor = 'Top,Right'
+$btnParams.Cursor = 'Hand'
+$btnParams.Add_Click({ try { Show-Params } catch { try { [System.IO.File]::AppendAllText((Join-Path $Dir "logs\panel-error.log"), (Get-Date).ToString() + " " + $_.Exception.ToString() + "`n") } catch { } } })
+$border.Controls.Add($btnParams)
 
 # ---------- tools ----------
 function New-Tool([string]$caption, [int]$x, [scriptblock]$onClick) {
@@ -645,6 +678,146 @@ function Show-Guide {
     $g.Controls.Add($btn)
 
     $g.ShowDialog($form) | Out-Null
+}
+
+# ---------- strategy params dialog ----------
+function Show-Params {
+        $f = New-Object System.Windows.Forms.Form
+    $f.Text = '策略参数'
+    $f.Size = New-Object System.Drawing.Size(400, 430)
+    $f.BackColor = $Bg
+    $f.ForeColor = $Text
+    $f.FormBorderStyle = 'FixedToolWindow'
+    $f.StartPosition = 'CenterParent'
+    $f.TopMost = $false
+    $f.ShowInTaskbar = $false
+
+    function L([string]$t, [int]$x, [int]$y, [int]$w, $color) {
+        $lb = New-Object System.Windows.Forms.Label
+        $lb.Text = $t
+        $lb.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+        $lb.ForeColor = $color
+        $lb.AutoSize = $false
+        $lb.Location = New-Object System.Drawing.Point($x, $y)
+        $lb.Size = New-Object System.Drawing.Size($w, 22)
+        $f.Controls.Add($lb)
+        return $lb
+    }
+
+    L '优先目标' 18 20 80 $Muted | Out-Null
+    $cb1 = New-Object System.Windows.Forms.ComboBox
+    $cb1.DropDownStyle = 'DropDownList'; $cb1.FlatStyle = 'Flat'
+    $cb1.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $cb1.BackColor = $Card; $cb1.ForeColor = $Text
+    $cb1.Items.AddRange(@('星系优先（推荐）', '维度提升优先'))
+    $cb1.SelectedIndex = if ($script:Priority -eq 'boost') { 1 } else { 0 }
+    $cb1.Location = New-Object System.Drawing.Point(140, 18); $cb1.Size = New-Object System.Drawing.Size(230, 26)
+    $f.Controls.Add($cb1)
+
+    L '献祭倍率阈值' 18 62 100 $Muted | Out-Null
+    $n1 = New-Object System.Windows.Forms.NumericUpDown
+    $n1.Minimum = 1; $n1.Maximum = 20; $n1.DecimalPlaces = 1; $n1.Increment = 0.1
+    $n1.Value = [decimal][Math]::Min(20, [Math]::Max(1, $script:SacThreshold))
+    $n1.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n1.BackColor = $Card; $n1.ForeColor = $Text; $n1.BorderStyle = 'FixedSingle'
+    $n1.Location = New-Object System.Drawing.Point(140, 60); $n1.Size = New-Object System.Drawing.Size(90, 26)
+    $f.Controls.Add($n1)
+    L '倍率 ≥ 该值才献祭' 240 62 140 $Muted | Out-Null
+
+    L '自动提升上限' 18 104 100 $Muted | Out-Null
+    $n2 = New-Object System.Windows.Forms.NumericUpDown
+    $n2.Minimum = 0; $n2.Maximum = 999
+    $n2.Value = [decimal][Math]::Min(999, [Math]::Max(0, $script:BoostLimit))
+    $n2.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n2.BackColor = $Card; $n2.ForeColor = $Text; $n2.BorderStyle = 'FixedSingle'
+    $n2.Location = New-Object System.Drawing.Point(140, 102); $n2.Size = New-Object System.Drawing.Size(90, 26)
+    $f.Controls.Add($n2)
+    L '0 = 不限' 240 104 120 $Muted | Out-Null
+
+    L '星系上限' 18 146 100 $Muted | Out-Null
+    $n3 = New-Object System.Windows.Forms.NumericUpDown
+    $n3.Minimum = 0; $n3.Maximum = 99
+    $n3.Value = [decimal][Math]::Min(99, [Math]::Max(0, $script:GalaxyLimit))
+    $n3.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n3.BackColor = $Card; $n3.ForeColor = $Text; $n3.BorderStyle = 'FixedSingle'
+    $n3.Location = New-Object System.Drawing.Point(140, 144); $n3.Size = New-Object System.Drawing.Size(90, 26)
+    $f.Controls.Add($n3)
+    L '0 = 不限' 240 146 120 $Muted | Out-Null
+
+    $chk1 = New-Object System.Windows.Forms.CheckBox
+    $chk1.Text = '自动购买计数频率'
+    $chk1.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chk1.ForeColor = $Text; $chk1.BackColor = $Bg; $chk1.FlatStyle = 'Flat'
+    $chk1.Checked = $script:AutoTicks
+    $chk1.AutoSize = $true
+    $chk1.Location = New-Object System.Drawing.Point(18, 190)
+    $f.Controls.Add($chk1)
+
+    $chk2 = New-Object System.Windows.Forms.CheckBox
+    $chk2.Text = '攒钱模式（临近维度提升时停止买低维）'
+    $chk2.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chk2.ForeColor = $Text; $chk2.BackColor = $Bg; $chk2.FlatStyle = 'Flat'
+    $chk2.Checked = $script:SaveMode
+    $chk2.AutoSize = $true
+    $chk2.Location = New-Object System.Drawing.Point(18, 220)
+    $f.Controls.Add($chk2)
+
+    L '攒钱触发倍数' 18 260 100 $Muted | Out-Null
+    $n4 = New-Object System.Windows.Forms.NumericUpDown
+    $n4.Minimum = 1; $n4.Maximum = 50; $n4.DecimalPlaces = 1; $n4.Increment = 0.5
+    $n4.Value = [decimal][Math]::Min(50, [Math]::Max(1, $script:SaveFactor))
+    $n4.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n4.BackColor = $Card; $n4.ForeColor = $Text; $n4.BorderStyle = 'FixedSingle'
+    $n4.Location = New-Object System.Drawing.Point(140, 258); $n4.Size = New-Object System.Drawing.Size(90, 26)
+    $f.Controls.Add($n4)
+    L '≤ 当前反物质 × 倍数' 240 260 150 $Muted | Out-Null
+
+    $btnAuto = New-Object System.Windows.Forms.Button
+    $btnAuto.Text = '开启全部自动购买器'
+    $btnAuto.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $btnAuto.FlatStyle = 'Flat'
+    $btnAuto.FlatAppearance.BorderSize = 1
+    $btnAuto.FlatAppearance.BorderColor = $Accent
+    $btnAuto.BackColor = $AccentDim; $btnAuto.ForeColor = $Accent
+    $btnAuto.Location = New-Object System.Drawing.Point(18, 300); $btnAuto.Size = New-Object System.Drawing.Size(180, 34)
+    $btnAuto.Cursor = 'Hand'
+    $btnAuto.Add_Click({ Send-Command 'autobuyers' })
+    $f.Controls.Add($btnAuto)
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text = '保存'
+    $btnSave.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10, [System.Drawing.FontStyle]::Bold)
+    $btnSave.FlatStyle = 'Flat'
+    $btnSave.FlatAppearance.BorderSize = 0
+    $btnSave.BackColor = $AccentDim; $btnSave.ForeColor = $Accent
+    $btnSave.Location = New-Object System.Drawing.Point(196, 356); $btnSave.Size = New-Object System.Drawing.Size(84, 34)
+    $btnSave.Cursor = 'Hand'
+    $btnSave.Add_Click({
+        $script:Priority = if ($cb1.SelectedIndex -eq 1) { 'boost' } else { 'galaxy' }
+        $script:SacThreshold = [double]$n1.Value
+        $script:BoostLimit = [int]$n2.Value
+        $script:GalaxyLimit = [int]$n3.Value
+        $script:AutoTicks = [bool]$chk1.Checked
+        $script:SaveMode = [bool]$chk2.Checked
+        $script:SaveFactor = [double]$n4.Value
+        Write-Control
+        $f.Close()
+    })
+    $f.Controls.Add($btnSave)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = '取消'
+    $btnCancel.Font = New-Object System.Drawing.Font('Microsoft YaHei', 10)
+    $btnCancel.FlatStyle = 'Flat'
+    $btnCancel.FlatAppearance.BorderSize = 1
+    $btnCancel.FlatAppearance.BorderColor = $Line
+    $btnCancel.BackColor = $Card; $btnCancel.ForeColor = $Muted
+    $btnCancel.Location = New-Object System.Drawing.Point(290, 356); $btnCancel.Size = New-Object System.Drawing.Size(84, 34)
+    $btnCancel.Cursor = 'Hand'
+    $btnCancel.Add_Click({ $f.Close() })
+    $f.Controls.Add($btnCancel)
+
+    $f.ShowDialog($form) | Out-Null
 }
 
 # ---------- refresh ----------

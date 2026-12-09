@@ -33,7 +33,7 @@ process.on('SIGTERM', () => { cleanup(); process.exit(0); });
 process.on('unhandledRejection', e => { try { log('unhandledRejection: ' + (e && e.message ? e.message : e)); } catch (_) {} });
 
 
-const DEFAULTS = { auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false, interval: 400, order: 'high', cmd: '', cmdId: 0 };
+const DEFAULTS = { auto: true, buy: true, boost: true, galaxy: true, sacrifice: true, crunch: false, interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, boostLimit: 0, galaxyLimit: 0, autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0 };
 
 function readControl() {
   try { return Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(CONTROL, 'utf8'))); }
@@ -87,26 +87,64 @@ const STATE = `(() => {
   });
 })()`;
 
-function buyBlock(order) {
-  const loop = order === 'low'
+function stepExpr(c) {
+  const p = {
+    prio: c.priority === 'boost' ? 'boost' : 'galaxy',
+    sac: Number(c.sacThreshold) || 1.8,
+    bl: Number(c.boostLimit) || 0,
+    gl: Number(c.galaxyLimit) || 0,
+    ticks: c.autoTickspeed !== false,
+    b: c.boost !== false,
+    g: c.galaxy !== false,
+    save: !!c.saveMode,
+    sf: Number(c.saveFactor) || 3
+  };
+  const buyNormal = (c.order === 'low'
     ? `for (let t = 1; t <= 8; t++) { try { buyMaxDimension(t); } catch (e) {} }`
-    : `for (let t = 8; t >= 1; t--) { try { buyMaxDimension(t); } catch (e) {} }`;
-  return `
-    ${loop}
+    : `for (let t = 8; t >= 1; t--) { try { buyMaxDimension(t); } catch (e) {} }`)
+    + `
     for (let t = 8; t >= 1; t--) {
       try { const d = AntimatterDimension(t); let g = 0; while (g++ < 25 && d.isAffordable && player.antimatter.gt(0)) buyOneDimension(t); } catch (e) {}
     }
-    try { buyMaxTickSpeed(); } catch (e) {}`;
-}
+    ${p.ticks ? `try { buyMaxTickSpeed(); } catch (e) {}` : ''}`;
 
-function stepExpr(c) {
   return `(function(){
     const out = {};
+    const P = ${JSON.stringify(p)};
+    let canBoost = false, canGal = false;
+    try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
+    try { canGal = !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied && (P.g && (P.gl <= 0 || player.galaxies < P.gl))); } catch (e) {}
     ${c.crunch ? `if (Player.canCrunch) { bigCrunchResetRequest(true); out.crunch = 1; return JSON.stringify(out); }` : ''}
-    ${c.boost ? `if (DimBoost.canBeBought && DimBoost.requirement.isSatisfied) { requestDimensionBoost(false); out.boost = 1; return JSON.stringify(out); }` : ''}
-    ${c.galaxy ? `if (Galaxy.canBeBought && Galaxy.requirement.isSatisfied) { requestGalaxyReset(false); out.galaxy = 1; return JSON.stringify(out); }` : ''}
-    ${c.sacrifice ? `if (Sacrifice.canSacrifice && Number(Sacrifice.nextBoost.toString()) >= 2) { sacrificeReset(); out.sacrifice = 1; return JSON.stringify(out); }` : ''}
-    ${c.buy ? buyBlock(c.order) + `out.buy = 1;` : ''}
+    const doBoost = () => { requestDimensionBoost(false); out.boost = 1; };
+    const doGal = () => { requestGalaxyReset(false); out.galaxy = 1; };
+    if (P.prio === 'galaxy') { if (canGal) { doGal(); return JSON.stringify(out); } if (canBoost) { doBoost(); return JSON.stringify(out); } }
+    else { if (canBoost) { doBoost(); return JSON.stringify(out); } if (canGal) { doGal(); return JSON.stringify(out); } }
+    // sacrifice: never right before a reset, and only above the configured multiplier
+    if (${c.sacrifice ? 'true' : 'false'}) {
+      try {
+        const gain = Number(Sacrifice.nextBoost.toString());
+        if (!canBoost && !canGal && Sacrifice.canSacrifice && gain >= P.sac) { sacrificeReset(); out.sacrifice = 1; return JSON.stringify(out); }
+      } catch (e) {}
+    }
+    if (${c.buy ? 'true' : 'false'}) {
+      let saveNow = false;
+      if (P.save) {
+        try {
+          const req = DimBoost.requirement;
+          if (req && !req.isSatisfied) {
+            const left = Math.max(0, req.amount - Number(AntimatterDimension(req.tier).totalAmount.toString()));
+            const cost = Number(AntimatterDimension(req.tier).cost.toString()) * left;
+            if (cost > 0 && cost <= Number(player.antimatter.toString()) * P.sf) saveNow = true;
+          }
+        } catch (e) {}
+      }
+      if (saveNow) {
+        try { buyMaxDimension(DimBoost.requirement.tier); } catch (e) {}
+      } else {
+        ${buyNormal}
+      }
+      out.buy = saveNow ? 'save' : 1;
+    }
     return JSON.stringify(out);
   })()`;
 }
@@ -201,6 +239,11 @@ async function doCommand(c, cmd) {
     logLines = [];
     log(`已清理缓存（删除 ${removed} 份旧备份，日志已清空）`);
     return { ok: true, msg: `已清理：删除 ${removed} 份旧备份并清空日志` };
+  }
+  if (cmd === 'autobuyers') {
+    await c.evaluate('(() => { try { player.auto.autobuyersOn = true; } catch (e) {} return true; })()');
+    log('已开启全部自动购买器');
+    return { ok: true, msg: '已开启全部自动购买器' };
   }
   if (cmd === 'reload') {
     await c.evaluate('location.reload()');
