@@ -38,9 +38,10 @@ const DEFAULTS = {
   interval: 400, order: 'high', priority: 'galaxy', sacThreshold: 1.8, abMode: 'on',
   chKind: 'normal', chId: 1, chAction: 'start', boostLimit: 0, galaxyLimit: 0,
   autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0,
-  // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略
+  // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略 / 自动购买器升级
   infBuy: true, idBuy: true, autoBreak: true,
-  crunchMode: '', crunchRatio: 1, crunchTarget: 0
+  crunchMode: '', crunchRatio: 1, crunchTarget: 0,
+  abAuto: true, abPct: 10
 };
 
 function readControl() {
@@ -126,6 +127,21 @@ const STATE = `(() => {
       }
       return o;
     })(),
+    abs: (() => {
+      const o = [];
+      try {
+        for (const a of Autobuyers.all) {
+          try {
+            const name = String(a.name || '');
+            if (!a.isUnlocked || a.hasMaxedInterval) continue;
+            const cost = Number(a.cost.toString());
+            if (!isFinite(cost)) continue;
+            o.push({ name, cost, interval: Number(a.data.interval) || 0 });
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return o;
+    })(),
     challenge: (() => { try { return { normal: player.challenge.normal.current, infinity: player.challenge.infinity.current }; } catch (e) { return { normal: 0, infinity: 0 }; } })(),
     chN: (() => { const o = []; for (let i = 1; i <= 12; i++) { try { const x = NormalChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
     chI: (() => { const o = []; for (let i = 1; i <= 8; i++) { try { const x = InfinityChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
@@ -184,6 +200,8 @@ function stepExpr(c) {
     const BRK = ${c.autoBreak !== false ? 'true' : 'false'};
     const CRR = ${Number(c.crunchRatio) > 0 ? Number(c.crunchRatio) : 1};
     const CRT = ${Number(c.crunchTarget) > 0 ? Number(c.crunchTarget) : 0};
+    const ABA = ${c.abAuto !== false ? 'true' : 'false'};
+    const ABP = ${Number(c.abPct) > 0 ? Number(c.abPct) : 10};
     const UP_ORDER = ${JSON.stringify(INF_UP_ORDER)};
     let canBoost = false, canGal = false;
     try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
@@ -222,6 +240,33 @@ function stepExpr(c) {
         }
       } catch (e) {}
       if (bought) out.up = bought;
+    }
+
+    // ---- 自动购买器升级（游戏「自动化」页的间隔升级）：便宜优先，每轮最多 2 档，单档花费 ≤ IP 的 N% ----
+    if (ABA) {
+      try {
+        let budget = Number(player.infinityPoints.toString()) * ABP / 100;
+        const cand = [];
+        for (const a of Autobuyers.all) {
+          try {
+            if (!a.isUnlocked || a.hasMaxedInterval) continue;
+            // 大坍缩购买器的间隔由「自动断无限」负责，避免两边抢 IP
+            if (BRK && a.name === 'Infinity') continue;
+            const cost = Number(a.cost.toString());
+            if (!isFinite(cost) || cost > budget) continue;
+            cand.push({ a, cost });
+          } catch (e) {}
+        }
+        cand.sort((x, y) => x.cost - y.cost);
+        let n = 0;
+        for (const it of cand) {
+          if (n >= 2) break;
+          it.a.upgradeInterval();
+          budget -= it.cost;
+          n++;
+        }
+        if (n) out.ab = n;
+      } catch (e) {}
     }
 
     // ---- 断无限：大坍缩自动购买器解锁后，用 IP 把间隔压到 100ms（每档 ×0.6、花费翻倍），满级即断 ----
@@ -521,6 +566,7 @@ async function tick() {
     st.ups = s.ups || [];
     st.nextUp = nextUpgrade(s.ups, !!(c.autoBreak !== false && !s.broken));
     st.bc = s.bc; st.c12 = s.c12;
+    st.abs = s.abs || [];
     st.crunchMode = c.crunchMode;
     st.advice = buildAdvice(st, c);
     failCount = 0;

@@ -121,6 +121,8 @@ $script:AutoBreak = $true
 $script:CrunchMode = 'smart'
 $script:CrunchRatio = 1
 $script:CrunchTarget = 0
+$script:AbAuto = $true
+$script:AbPct = 10
 $script:LastStatus = $null
 try {
     $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -143,6 +145,8 @@ try {
     elseif ($null -ne $c0.crunch -and [bool]$c0.crunch) { $script:CrunchMode = 'smart' }
     if ($null -ne $c0.crunchRatio) { $script:CrunchRatio = [double]$c0.crunchRatio }
     if ($null -ne $c0.crunchTarget) { $script:CrunchTarget = [double]$c0.crunchTarget }
+    if ($null -ne $c0.abAuto) { $script:AbAuto = [bool]$c0.abAuto }
+    if ($null -ne $c0.abPct) { $script:AbPct = [double]$c0.abPct }
     $script:Crunch = ($script:CrunchMode -ne 'off')
 } catch { }
 $script:GoalPct = 0.0
@@ -162,6 +166,7 @@ function Write-Control {
             infBuy = [bool]$script:InfBuy; idBuy = [bool]$script:IdBuy; autoBreak = [bool]$script:AutoBreak
             crunchMode = [string]$script:CrunchMode; crunchRatio = [double]$script:CrunchRatio
             crunchTarget = [double]$script:CrunchTarget
+            abAuto = [bool]$script:AbAuto; abPct = [double]$script:AbPct
             chKind = [string]$script:ChKind; chId = [int]$script:ChId; chAction = [string]$script:ChAction
             cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
         }
@@ -1179,7 +1184,7 @@ function Show-Info {
 function Show-Params {
         $f = New-Object System.Windows.Forms.Form
     $f.Text = '策略参数'
-    $f.Size = New-Object System.Drawing.Size(400, 668)
+    $f.Size = New-Object System.Drawing.Size(400, 744)
     $f.BackColor = $Bg
     $f.ForeColor = $Text
     $f.FormBorderStyle = 'FixedToolWindow'
@@ -1332,6 +1337,25 @@ function Show-Params {
     $f.Controls.Add($n6)
     L '0 = 只按倍数判断' 258 494 130 $Muted | Out-Null
 
+    $chkAb = New-Object System.Windows.Forms.CheckBox
+    $chkAb.Text = '自动升级自动购买器（自动化页的间隔升级）'
+    $chkAb.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
+    $chkAb.ForeColor = $Text; $chkAb.BackColor = $Bg; $chkAb.FlatStyle = 'Flat'
+    $chkAb.Checked = $script:AbAuto
+    $chkAb.AutoSize = $true
+    $chkAb.Location = New-Object System.Drawing.Point(18, 528)
+    $f.Controls.Add($chkAb)
+
+    L '单档花费上限' 18 566 100 $Muted | Out-Null
+    $n7 = New-Object System.Windows.Forms.NumericUpDown
+    $n7.Minimum = 1; $n7.Maximum = 50; $n7.DecimalPlaces = 0; $n7.Increment = 1
+    $n7.Value = [decimal][Math]::Min(50, [Math]::Max(1, $script:AbPct))
+    $n7.Font = New-Object System.Drawing.Font('Consolas', 10)
+    $n7.BackColor = $Card; $n7.ForeColor = $Text; $n7.BorderStyle = 'FixedSingle'
+    $n7.Location = New-Object System.Drawing.Point(140, 564); $n7.Size = New-Object System.Drawing.Size(70, 26)
+    $f.Controls.Add($n7)
+    L '% 当前 IP（便宜优先）' 218 566 170 $Muted | Out-Null
+
     $btnOn = New-Object System.Windows.Forms.Button
     $btnOn.Text = '一键开启'
     $btnOn.Font = New-Object System.Drawing.Font('Microsoft YaHei', 9.5)
@@ -1339,7 +1363,7 @@ function Show-Params {
     $btnOn.FlatAppearance.BorderSize = 1
     $btnOn.FlatAppearance.BorderColor = $Accent
     $btnOn.BackColor = $AccentDim; $btnOn.ForeColor = $Accent
-    $btnOn.Location = New-Object System.Drawing.Point(18, 536); $btnOn.Size = New-Object System.Drawing.Size(120, 34)
+    $btnOn.Location = New-Object System.Drawing.Point(18, 610); $btnOn.Size = New-Object System.Drawing.Size(120, 34)
     $btnOn.Cursor = 'Hand'
     $btnOn.Add_Click({ $script:AbMode = 'on'; Send-Command 'autobuyers' })
     $f.Controls.Add($btnOn)
@@ -1351,7 +1375,7 @@ function Show-Params {
     $btnTune.FlatAppearance.BorderSize = 1
     $btnTune.FlatAppearance.BorderColor = $Accent
     $btnTune.BackColor = $Card; $btnTune.ForeColor = $Accent
-    $btnTune.Location = New-Object System.Drawing.Point(146, 536); $btnTune.Size = New-Object System.Drawing.Size(170, 34)
+    $btnTune.Location = New-Object System.Drawing.Point(146, 610); $btnTune.Size = New-Object System.Drawing.Size(170, 34)
     $btnTune.Cursor = 'Hand'
     $btnTune.Add_Click({ $script:AbMode = 'tune'; Send-Command 'autobuyers' })
     $f.Controls.Add($btnTune)
@@ -1362,7 +1386,7 @@ function Show-Params {
     $btnSave.FlatStyle = 'Flat'
     $btnSave.FlatAppearance.BorderSize = 0
     $btnSave.BackColor = $AccentDim; $btnSave.ForeColor = $Accent
-    $btnSave.Location = New-Object System.Drawing.Point(196, 592); $btnSave.Size = New-Object System.Drawing.Size(84, 34)
+    $btnSave.Location = New-Object System.Drawing.Point(196, 668); $btnSave.Size = New-Object System.Drawing.Size(84, 34)
     $btnSave.Cursor = 'Hand'
     $btnSave.Add_Click({
         $script:Priority = if ($cb1.SelectedIndex -eq 1) { 'boost' } else { 'galaxy' }
@@ -1378,6 +1402,8 @@ function Show-Params {
         $script:CrunchMode = @('smart', 'always', 'target', 'off')[[int]$cbCr.SelectedIndex]
         $script:CrunchRatio = [double]$n5.Value
         $script:CrunchTarget = [double]$n6.Value
+        $script:AbAuto = [bool]$chkAb.Checked
+        $script:AbPct = [double]$n7.Value
         $script:Crunch = ($script:CrunchMode -ne 'off')
         Write-Control
         $f.Close()
@@ -1391,7 +1417,7 @@ function Show-Params {
     $btnCancel.FlatAppearance.BorderSize = 1
     $btnCancel.FlatAppearance.BorderColor = $Line
     $btnCancel.BackColor = $Card; $btnCancel.ForeColor = $Muted
-    $btnCancel.Location = New-Object System.Drawing.Point(290, 592); $btnCancel.Size = New-Object System.Drawing.Size(84, 34)
+    $btnCancel.Location = New-Object System.Drawing.Point(290, 668); $btnCancel.Size = New-Object System.Drawing.Size(84, 34)
     $btnCancel.Cursor = 'Hand'
     $btnCancel.Add_Click({ $f.Close() })
     $f.Controls.Add($btnCancel)
