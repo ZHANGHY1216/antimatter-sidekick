@@ -1354,7 +1354,7 @@ function Show-Params {
     $n7.BackColor = $Card; $n7.ForeColor = $Text; $n7.BorderStyle = 'FixedSingle'
     $n7.Location = New-Object System.Drawing.Point(140, 564); $n7.Size = New-Object System.Drawing.Size(70, 26)
     $f.Controls.Add($n7)
-    L 'IP（最便宜优先，另有 25% 限制）' 218 566 175 $Muted | Out-Null
+    L 'IP（最便宜优先）' 218 566 170 $Muted | Out-Null
 
     $btnOn = New-Object System.Windows.Forms.Button
     $btnOn.Text = '一键开启'
