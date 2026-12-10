@@ -122,7 +122,7 @@ $script:CrunchMode = 'smart'
 $script:CrunchRatio = 1
 $script:CrunchTarget = 0
 $script:AbAuto = $true
-$script:AbPct = 10
+$script:AbCap = 100
 $script:LastStatus = $null
 try {
     $c0 = Get-Content $ControlPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -146,7 +146,7 @@ try {
     if ($null -ne $c0.crunchRatio) { $script:CrunchRatio = [double]$c0.crunchRatio }
     if ($null -ne $c0.crunchTarget) { $script:CrunchTarget = [double]$c0.crunchTarget }
     if ($null -ne $c0.abAuto) { $script:AbAuto = [bool]$c0.abAuto }
-    if ($null -ne $c0.abPct) { $script:AbPct = [double]$c0.abPct }
+    if ($null -ne $c0.abCap) { $script:AbCap = [double]$c0.abCap }
     $script:Crunch = ($script:CrunchMode -ne 'off')
 } catch { }
 $script:GoalPct = 0.0
@@ -166,7 +166,7 @@ function Write-Control {
             infBuy = [bool]$script:InfBuy; idBuy = [bool]$script:IdBuy; autoBreak = [bool]$script:AutoBreak
             crunchMode = [string]$script:CrunchMode; crunchRatio = [double]$script:CrunchRatio
             crunchTarget = [double]$script:CrunchTarget
-            abAuto = [bool]$script:AbAuto; abPct = [double]$script:AbPct
+            abAuto = [bool]$script:AbAuto; abCap = [double]$script:AbCap
             chKind = [string]$script:ChKind; chId = [int]$script:ChId; chAction = [string]$script:ChAction
             cmd = [string]$script:Cmd; cmdId = [int]$script:CmdId
         }
@@ -1348,13 +1348,13 @@ function Show-Params {
 
     L '单档花费上限' 18 566 100 $Muted | Out-Null
     $n7 = New-Object System.Windows.Forms.NumericUpDown
-    $n7.Minimum = 1; $n7.Maximum = 50; $n7.DecimalPlaces = 0; $n7.Increment = 1
-    $n7.Value = [decimal][Math]::Min(50, [Math]::Max(1, $script:AbPct))
+    $n7.Minimum = 1; $n7.Maximum = 100000; $n7.DecimalPlaces = 0; $n7.Increment = 10
+    $n7.Value = [decimal][Math]::Min(100000, [Math]::Max(1, $script:AbCap))
     $n7.Font = New-Object System.Drawing.Font('Consolas', 10)
     $n7.BackColor = $Card; $n7.ForeColor = $Text; $n7.BorderStyle = 'FixedSingle'
     $n7.Location = New-Object System.Drawing.Point(140, 564); $n7.Size = New-Object System.Drawing.Size(70, 26)
     $f.Controls.Add($n7)
-    L '% 当前 IP（便宜优先）' 218 566 170 $Muted | Out-Null
+    L 'IP（最便宜优先，另有 25% 限制）' 218 566 175 $Muted | Out-Null
 
     $btnOn = New-Object System.Windows.Forms.Button
     $btnOn.Text = '一键开启'
@@ -1403,7 +1403,7 @@ function Show-Params {
         $script:CrunchRatio = [double]$n5.Value
         $script:CrunchTarget = [double]$n6.Value
         $script:AbAuto = [bool]$chkAb.Checked
-        $script:AbPct = [double]$n7.Value
+        $script:AbCap = [double]$n7.Value
         $script:Crunch = ($script:CrunchMode -ne 'off')
         Write-Control
         $f.Close()

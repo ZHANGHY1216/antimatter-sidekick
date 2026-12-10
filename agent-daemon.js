@@ -41,7 +41,7 @@ const DEFAULTS = {
   // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略 / 自动购买器升级
   infBuy: true, idBuy: true, autoBreak: true,
   crunchMode: '', crunchRatio: 1, crunchTarget: 0,
-  abAuto: true, abPct: 10
+  abAuto: true, abCap: 100
 };
 
 function readControl() {
@@ -201,7 +201,7 @@ function stepExpr(c) {
     const CRR = ${Number(c.crunchRatio) > 0 ? Number(c.crunchRatio) : 1};
     const CRT = ${Number(c.crunchTarget) > 0 ? Number(c.crunchTarget) : 0};
     const ABA = ${c.abAuto !== false ? 'true' : 'false'};
-    const ABP = ${Number(c.abPct) > 0 ? Number(c.abPct) : 10};
+    const ABC = ${Number(c.abCap) > 0 ? Number(c.abCap) : 100};
     const UP_ORDER = ${JSON.stringify(INF_UP_ORDER)};
     let canBoost = false, canGal = false;
     try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
@@ -242,10 +242,12 @@ function stepExpr(c) {
       if (bought) out.up = bought;
     }
 
-    // ---- 自动购买器升级（游戏「自动化」页的间隔升级）：便宜优先，每轮最多 2 档，单档花费 ≤ IP 的 N% ----
+    // ---- 自动购买器升级（游戏「自动化」页的间隔升级）：最便宜优先，每轮最多 2 档 ----
+    // 双保险：单档价格 ≤ 配置上限（默认 100 IP），且 ≤ 当前 IP 的 25%，避免把攒着买升级/断无限的钱吃掉
     if (ABA) {
       try {
-        let budget = Number(player.infinityPoints.toString()) * ABP / 100;
+        const ipNow = Number(player.infinityPoints.toString());
+        let budget = Math.min(ipNow * 0.25, ABC);
         const cand = [];
         for (const a of Autobuyers.all) {
           try {
@@ -253,7 +255,7 @@ function stepExpr(c) {
             // 大坍缩购买器的间隔由「自动断无限」负责，避免两边抢 IP
             if (BRK && a.name === 'Infinity') continue;
             const cost = Number(a.cost.toString());
-            if (!isFinite(cost) || cost > budget) continue;
+            if (!isFinite(cost) || cost > budget || cost > ABC) continue;
             cand.push({ a, cost });
           } catch (e) {}
         }
