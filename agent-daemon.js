@@ -99,9 +99,23 @@ const STATE = `(() => {
     ipGain: (() => { try { return gainedInfinityPoints().toString(); } catch (e) { return '0'; } })(),
     broken: (() => { try { return !!player.break; } catch (e) { return false; } })(),
     canBreak: (() => { try { return !player.break && !!Autobuyer.bigCrunch.hasMaxedInterval; } catch (e) { return false; } })(),
+    c12: (() => { try { return !!NormalChallenge(12).isCompleted; } catch (e) { return false; } })(),
+    bc: (() => {
+      try {
+        const bc = Autobuyer.bigCrunch;
+        return { unlocked: !!bc.isUnlocked, interval: bc.data.interval, cost: String(bc.data.cost), maxed: !!bc.hasMaxedInterval };
+      } catch (e) { return null; }
+    })(),
     ups: (() => {
       const o = [];
-      try { for (const u of InfinityUpgrade.all) if (!u.isBought) o.push({ id: u.id, cost: String(u.cost), can: !!u.canBeBought }); } catch (e) {}
+      try {
+        for (const u of InfinityUpgrade.all) {
+          if (u.isBought) continue;
+          let reqOk = true;
+          try { const f = u._config && u._config.checkRequirement; reqOk = f ? !!f() : true; } catch (e) { reqOk = true; }
+          o.push({ id: u.id, cost: String(u.cost), can: !!u.canBeBought, req: reqOk });
+        }
+      } catch (e) {}
       return o;
     })(),
     ids: (() => {
@@ -175,18 +189,6 @@ function stepExpr(c) {
     try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
     try { canGal = !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied && (P.g && (P.gl <= 0 || player.galaxies < P.gl))); } catch (e) {}
 
-    // ---- 断无限：先把大坍缩自动购买器的间隔升满（用 IP），满级后自动断 ----
-    if (BRK) {
-      try {
-        const bc = Autobuyer.bigCrunch;
-        if (!player.break) {
-          if (!bc.isUnlocked) { /* 还没解锁自动购买器，等升级 */ }
-          else if (bc.canBeUpgraded) bc.upgradeInterval();
-          else if (bc.hasMaxedInterval) { breakInfinity(); out.brk = 1; }
-        }
-      } catch (e) {}
-    }
-
     // ---- 大坍缩决策 ----
     // 未断无限：每次坍缩收益固定，能坍就坍；断无限后：收益 ≥ max(目标, 现有 IP × 倍数) 才坍
     if (M !== 'off') {
@@ -206,10 +208,13 @@ function stepExpr(c) {
     }
 
     // ---- 无限升级：按性价比顺序买当前买得起的 ----
+    // 断无限前只压后纯离线的 ipOffline（1000 IP），其余照买；skipReset 链买到 16 个升级会解锁成就 41 → ipMult
+    const HOLD_QOL = BRK && !player.break;
     if (INF) {
       let bought = 0;
       try {
         for (const key of UP_ORDER) {
+          if (HOLD_QOL && key === 'ipOffline') continue;
           let u = null;
           try { u = InfinityUpgrade.all.find(x => x.id === key); } catch (e) { continue; }
           if (!u || u.isBought) continue;
@@ -217,6 +222,17 @@ function stepExpr(c) {
         }
       } catch (e) {}
       if (bought) out.up = bought;
+    }
+
+    // ---- 断无限：大坍缩自动购买器解锁后，用 IP 把间隔压到 100ms（每档 ×0.6、花费翻倍），满级即断 ----
+    if (BRK) {
+      try {
+        const bc = Autobuyer.bigCrunch;
+        if (!player.break) {
+          if (bc.hasMaxedInterval) { breakInfinity(); out.brk = 1; }
+          else if (bc.canBeUpgraded) bc.upgradeInterval();
+        }
+      } catch (e) {}
     }
 
     // ---- 无限维度：开一档买满一档（IP 充足时） ----
@@ -323,39 +339,46 @@ const UP_LABEL = {
 
 function upLabel(id) { return UP_LABEL[id] || id; }
 
-/** 下一个该买的无限升级（按优先级顺序里的第一个未购买项） */
-function nextUpgrade(ups) {
+/** 下一个该买的无限升级（按优先级顺序、且已满足解锁条件的第一个未购买项） */
+function nextUpgrade(ups, holdQol) {
   if (!ups || !ups.length) return null;
   const byId = {};
   for (const u of ups) byId[u.id] = u;
-  for (const id of INF_UP_ORDER) if (byId[id]) return { id, label: upLabel(id), cost: byId[id].cost };
-  return { id: ups[0].id, label: upLabel(ups[0].id), cost: ups[0].cost };
+  for (const id of INF_UP_ORDER) {
+    if (holdQol && id === 'ipOffline') continue;
+    const u = byId[id];
+    if (u && u.req !== false) return { id, label: upLabel(id), cost: u.cost };
+  }
+  return null;
 }
 
 function buildAdvice(s, c) {
   const ipTxt = fmt(s.ip || '0');
   const gainTxt = fmt(s.ipGain || '0');
   const broken = !!s.broken;
-  if (s.canBreak) return '自动购买器已满级，可以「断无限」了';
-  if (s.canCrunch) {
-    return broken ? `可以大坍缩：+${gainTxt} IP（现有 ${ipTxt}）` : `可以大坍缩：+${gainTxt} IP`;
+  let adv;
+  if (s.canBreak) adv = '自动购买器已满级，可以「断无限」了';
+  else if (s.canCrunch) adv = broken ? `可以大坍缩：+${gainTxt} IP（现有 ${ipTxt}）` : `可以大坍缩：+${gainTxt} IP`;
+  else {
+    const nu = s.nextUp;
+    if (nu && s.infinitied > 0) {
+      const cost = fmt(nu.cost);
+      if (Number(s.ip) >= Number(nu.cost)) adv = `买无限升级：${nu.label}（${cost} IP）`;
+      else if (c && c.crunchMode !== 'off' && broken) adv = `攒 IP 到大坍缩线：下一个升级 ${nu.label} 需 ${cost} IP`;
+      else adv = `攒 IP：${nu.label} 需 ${cost} IP（现有 ${ipTxt}）`;
+    } else if (s.canGalaxy) adv = '可以买反物质星系';
+    else if (s.canBoost) adv = '可以维度提升，立刻买';
+    else if (s.canSac) adv = '献祭倍率够了，可以献祭';
+    else if (s.req && !s.req.ok && s.infinitied === 0) {
+      const left = s.req.amount - s.req.have;
+      adv = `攒第 ${s.req.tier} 维度：还差 ${left} 个`;
+    } else if (s.infinitied > 0) adv = `继续攒反物质冲击下一次大坍缩（现有 ${ipTxt} IP）`;
+    else adv = '继续买维度，等提升';
   }
-  const nu = s.nextUp;
-  if (nu && s.infinitied > 0) {
-    const cost = fmt(nu.cost);
-    if (Number(s.ip) >= Number(nu.cost)) return `买无限升级：${nu.label}（${cost} IP）`;
-    if (c && c.crunchMode !== 'off' && broken) return `攒 IP 到大坍缩线：下一个升级 ${nu.label} 需 ${cost} IP`;
-    return `攒 IP：${nu.label} 需 ${cost} IP（现有 ${ipTxt}）`;
-  }
-  if (s.canGalaxy) return '可以买反物质星系';
-  if (s.canBoost) return '可以维度提升，立刻买';
-  if (s.canSac) return '献祭倍率够了，可以献祭';
-  if (s.req && !s.req.ok && s.infinitied === 0) {
-    const left = s.req.amount - s.req.have;
-    return `攒第 ${s.req.tier} 维度：还差 ${left} 个`;
-  }
-  if (s.infinitied > 0) return `继续攒反物质冲击下一次大坍缩（现有 ${ipTxt} IP）`;
-  return '继续买维度，等提升';
+  // 断无限的两个前置：完成普通挑战 C12 → 解锁大坍缩自动购买器 → 间隔压到 100ms
+  if (!broken && s.c12 === false) adv += ' · 断无限需先做 C12';
+  else if (!broken && s.bc && !s.bc.maxed && s.bc.unlocked) adv += ` · 购买器间隔 ${Math.round(s.bc.interval / 100) / 10}s`;
+  return adv;
 }
 
 async function doCommand(conn, cmd, ctl) {
@@ -482,7 +505,8 @@ async function tick() {
       ip: s.ip, ipGain: s.ipGain, infinitied: s.infinities, broken: s.broken, canBreak: s.canBreak, ids: s.ids });
     st.challenge = s.challenge; st.chN = s.chN; st.chI = s.chI; st.ach = s.ach;
     st.ups = s.ups || [];
-    st.nextUp = nextUpgrade(s.ups);
+    st.nextUp = nextUpgrade(s.ups, !!(c.autoBreak !== false && !s.broken));
+    st.bc = s.bc; st.c12 = s.c12;
     st.crunchMode = c.crunchMode;
     st.advice = buildAdvice(st, c);
     failCount = 0;
