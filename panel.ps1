@@ -6,6 +6,13 @@ if (-not $script:PanelMutex.WaitOne(0)) { exit }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# 必须在创建任何窗口之前设置：按钮回调里的异常走 ThreadException，弹提示而不是把面板卡死
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+[System.Windows.Forms.Application]::add_ThreadException({
+    param($s, $e)
+    try { [System.Windows.Forms.MessageBox]::Show('操作失败：' + $e.Exception.Message, '助手提示', 'OK', 'Warning') | Out-Null } catch { }
+})
+
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -167,6 +174,37 @@ function Send-Command([string]$name) {
     $script:Cmd = $name
     $script:CmdId = $script:CmdId + 1
     Write-Control
+}
+
+# 挑战命令是异步的：发完等 daemon 的回执（比对 cmdId），再弹结果给用户。
+# 这两个必须是脚本级函数：按钮的 GetNewClosure() 闭包里的 $script: 是它自己的假作用域，
+# 在闭包里直接写 $script:ChId 不会改到真面板的变量（这就是点 C2 实际发出 C1 的原因）。
+function Show-CmdFeedback([string]$title, [int]$expectId) {
+    $msg = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 150
+        try {
+            $s2 = [System.IO.File]::ReadAllText($StatusPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($s2.cmdResult -and [int]$s2.cmdResult.id -eq $expectId) { $msg = [string]$s2.cmdResult.msg; break }
+        } catch { }
+    }
+    if (-not $msg) { $msg = '命令已发送，但 4 秒内没看到回执，详情看面板日志' }
+    [System.Windows.Forms.MessageBox]::Show($msg, $title, 'OK', 'Information') | Out-Null
+}
+
+function Send-ChallengeStart([string]$kind, [int]$id) {
+    $script:ChKind = $kind
+    $script:ChId = $id
+    $script:ChAction = 'start'
+    Send-Command 'challenge'
+    $label = if ($kind -eq 'infinity') { "IC$id" } else { "C$id" }
+    Show-CmdFeedback $label $script:CmdId
+}
+
+function Send-ChallengeExit {
+    $script:ChAction = 'exit'
+    Send-Command 'challenge'
+    Show-CmdFeedback '退出挑战' $script:CmdId
 }
 
 function Style-Toggle($btn, [bool]$on) {
@@ -963,18 +1001,6 @@ function Show-Info {
     $capN.Location = New-Object System.Drawing.Point(4, 40)
     $pChal.Controls.Add($capN)
 
-    # 挑战命令是异步的：发完等一下，把 daemon 的返回值弹给用户，避免“点了没反应”
-    function Show-CmdFeedback([string]$title) {
-        Start-Sleep -Milliseconds 1500
-        $msg = $null
-        try {
-            $s2 = [System.IO.File]::ReadAllText($StatusPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            if ($s2.cmdResult) { $msg = [string]$s2.cmdResult.msg }
-        } catch { }
-        if (-not $msg) { $msg = '命令已发送，约 1 秒后生效（详情见面板日志）' }
-        [System.Windows.Forms.MessageBox]::Show($msg, $title, 'OK', 'Information') | Out-Null
-    }
-
     for ($i = 1; $i -le 12; $i++) {
         $b = New-Object System.Windows.Forms.Button
         $b.Text = "C$i"
@@ -1001,11 +1027,7 @@ function Show-Info {
         $id = $i
         $b.Add_Click({
             $ans = [System.Windows.Forms.MessageBox]::Show("进入普通挑战 C$id？会立即重置当前进度，建议先备份。", "确认进入挑战", "YesNo", "Warning")
-            if ($ans -eq "Yes") {
-                $script:ChKind = 'normal'; $script:ChId = $id; $script:ChAction = 'start'
-                Send-Command 'challenge'
-                Show-CmdFeedback "C$id"
-            }
+            if ($ans -eq "Yes") { Send-ChallengeStart 'normal' $id }
         }.GetNewClosure())
         $pChal.Controls.Add($b)
     }
@@ -1038,11 +1060,7 @@ function Show-Info {
         $id = $i
         $b.Add_Click({
             $ans = [System.Windows.Forms.MessageBox]::Show("进入无限挑战 IC$id？会立即重置当前进度。", "确认进入挑战", "YesNo", "Warning")
-            if ($ans -eq "Yes") {
-                $script:ChKind = 'infinity'; $script:ChId = $id; $script:ChAction = 'start'
-                Send-Command 'challenge'
-                Show-CmdFeedback "IC$id"
-            }
+            if ($ans -eq "Yes") { Send-ChallengeStart 'infinity' $id }
         }.GetNewClosure())
         $pChal.Controls.Add($b)
     }
@@ -1058,12 +1076,9 @@ function Show-Info {
     $btnExit.Location = New-Object System.Drawing.Point(4, 330)
     $btnExit.Size = New-Object System.Drawing.Size(160, 36)
     $btnExit.Cursor = 'Hand'
-    $btnExit.Enabled = ($curN -gt 0 -or $curI -gt 0)
-    $btnExit.Add_Click({
-        $script:ChAction = 'exit'
-        Send-Command 'challenge'
-        Show-CmdFeedback '退出挑战'
-    })
+    # 窗口打开后挑战状态可能变化，按钮保持可点，由 daemon 回报“当前没有在挑战里”
+    $btnExit.Enabled = $true
+    $btnExit.Add_Click({ Send-ChallengeExit })
     $pChal.Controls.Add($btnExit)
 
     $hint = New-Object System.Windows.Forms.Label
