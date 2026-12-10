@@ -963,6 +963,18 @@ function Show-Info {
     $capN.Location = New-Object System.Drawing.Point(4, 40)
     $pChal.Controls.Add($capN)
 
+    # 挑战命令是异步的：发完等一下，把 daemon 的返回值弹给用户，避免“点了没反应”
+    function Show-CmdFeedback([string]$title) {
+        Start-Sleep -Milliseconds 1500
+        $msg = $null
+        try {
+            $s2 = [System.IO.File]::ReadAllText($StatusPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($s2.cmdResult) { $msg = [string]$s2.cmdResult.msg }
+        } catch { }
+        if (-not $msg) { $msg = '命令已发送，约 1 秒后生效（详情见面板日志）' }
+        [System.Windows.Forms.MessageBox]::Show($msg, $title, 'OK', 'Information') | Out-Null
+    }
+
     for ($i = 1; $i -le 12; $i++) {
         $b = New-Object System.Windows.Forms.Button
         $b.Text = "C$i"
@@ -974,14 +986,27 @@ function Show-Info {
         $b.ForeColor = $Text
         $unlocked = $true; $done = $false
         if ($nStates.Count -ge $i) { $unlocked = [bool]$nStates[$i - 1].u; $done = [bool]$nStates[$i - 1].c }
-        if (-not $unlocked) { $b.Enabled = $false; $b.ForeColor = $Muted }
+        if ($i -eq 1) {
+            # C1 是“第 1 维度自动购买器”，首次无限自动完成，游戏源码里 start() 直接 return，进不去
+            $b.Text = 'C1·自动'
+            $b.Enabled = $false
+            $b.ForeColor = $Muted
+        }
+        elseif (-not $unlocked) { $b.Enabled = $false; $b.ForeColor = $Muted }
         elseif ($done) { $b.ForeColor = $Accent }
         $col = ($i - 1) % 4; $row = [math]::Floor(($i - 1) / 4)
         $b.Location = New-Object System.Drawing.Point((4 + $col * 124), (64 + $row * 42))
         $b.Size = New-Object System.Drawing.Size(116, 34)
         $b.Cursor = 'Hand'
         $id = $i
-        $b.Add_Click({ $ans = [System.Windows.Forms.MessageBox]::Show("进入普通挑战 C$id？会立即重置当前进度，建议先备份。", "确认进入挑战", "YesNo", "Warning"); if ($ans -eq "Yes") { $script:ChKind = 'normal'; $script:ChId = $id; $script:ChAction = 'start'; Send-Command 'challenge' } }.GetNewClosure())
+        $b.Add_Click({
+            $ans = [System.Windows.Forms.MessageBox]::Show("进入普通挑战 C$id？会立即重置当前进度，建议先备份。", "确认进入挑战", "YesNo", "Warning")
+            if ($ans -eq "Yes") {
+                $script:ChKind = 'normal'; $script:ChId = $id; $script:ChAction = 'start'
+                Send-Command 'challenge'
+                Show-CmdFeedback "C$id"
+            }
+        }.GetNewClosure())
         $pChal.Controls.Add($b)
     }
 
@@ -1011,7 +1036,14 @@ function Show-Info {
         $b.Size = New-Object System.Drawing.Size(116, 34)
         $b.Cursor = 'Hand'
         $id = $i
-        $b.Add_Click({ $ans = [System.Windows.Forms.MessageBox]::Show("进入无限挑战 IC$id？会立即重置当前进度。", "确认进入挑战", "YesNo", "Warning"); if ($ans -eq "Yes") { $script:ChKind = 'infinity'; $script:ChId = $id; $script:ChAction = 'start'; Send-Command 'challenge' } }.GetNewClosure())
+        $b.Add_Click({
+            $ans = [System.Windows.Forms.MessageBox]::Show("进入无限挑战 IC$id？会立即重置当前进度。", "确认进入挑战", "YesNo", "Warning")
+            if ($ans -eq "Yes") {
+                $script:ChKind = 'infinity'; $script:ChId = $id; $script:ChAction = 'start'
+                Send-Command 'challenge'
+                Show-CmdFeedback "IC$id"
+            }
+        }.GetNewClosure())
         $pChal.Controls.Add($b)
     }
 
@@ -1027,7 +1059,11 @@ function Show-Info {
     $btnExit.Size = New-Object System.Drawing.Size(160, 36)
     $btnExit.Cursor = 'Hand'
     $btnExit.Enabled = ($curN -gt 0 -or $curI -gt 0)
-    $btnExit.Add_Click({ $script:ChAction = 'exit'; Send-Command 'challenge' })
+    $btnExit.Add_Click({
+        $script:ChAction = 'exit'
+        Send-Command 'challenge'
+        Show-CmdFeedback '退出挑战'
+    })
     $pChal.Controls.Add($btnExit)
 
     $hint = New-Object System.Windows.Forms.Label

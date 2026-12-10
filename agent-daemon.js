@@ -460,7 +460,6 @@ async function doCommand(conn, cmd, ctl) {
   if (cmd === 'challenge') {
     const kind = ctl.chKind === 'infinity' ? 'infinity' : 'normal';
     const id = Math.max(1, Number(ctl.chId) || 1);
-    const cls = kind === 'infinity' ? 'InfinityChallenge' : 'NormalChallenge';
     if (ctl.chAction === 'exit') {
       const expr = `(() => {
         const cur = player.challenge.normal.current || player.challenge.infinity.current || 0;
@@ -469,23 +468,38 @@ async function doCommand(conn, cmd, ctl) {
         const x = C(cur);
         if (!x || !x.isRunning) return 'none';
         x.exit();
-        return 'exited:' + cur;
+        const left = player.challenge.normal.current || player.challenge.infinity.current || 0;
+        return left ? 'exit-failed' : 'exited:' + cur;
       })()`;
       const r = await conn.evaluate(expr);
       log('退出挑战 -> ' + r);
-      return { ok: true, msg: '退出挑战：' + r };
+      if (r === 'none') return { ok: false, msg: '当前没有在挑战里' };
+      if (r === 'exit-failed') return { ok: false, msg: '退出没生效，游戏拒绝了这次退出' };
+      return { ok: true, msg: '已退出挑战 ' + r.split(':')[1] };
     }
+    // 挑战 1（C1"第 1 维度自动购买器"）在游戏源码里 start() 直接 return，是首次无限自动完成的条目，进不去
     const expr = `(() => {
-      const x = ${cls}(${id});
+      const id = ${id};
+      const kind = ${JSON.stringify(kind)};
+      const C = kind === 'infinity' ? InfinityChallenge : NormalChallenge;
+      const x = C(id);
       if (!x) return 'missing';
+      if (kind === 'normal' && id === 1) return 'c1-auto';
       if (!x.isUnlocked) return 'locked';
       if (x.isRunning) return 'running';
       x.start();
-      return 'started';
+      const cur = kind === 'infinity' ? player.challenge.infinity.current : player.challenge.normal.current;
+      return cur === id ? 'started' : 'blocked';
     })()`;
     const r = await conn.evaluate(expr);
     log('进入挑战 ' + kind + ' ' + id + ' -> ' + r);
-    return { ok: r === 'started', msg: '挑战 ' + id + '：' + r };
+    const label = (kind === 'infinity' ? 'IC' : 'C') + id;
+    if (r === 'started') return { ok: true, msg: '已进入 ' + label };
+    if (r === 'running') return { ok: true, msg: label + ' 已经在运行中' };
+    if (r === 'c1-auto') return { ok: false, msg: 'C1 是"第 1 维度自动购买器"，首次无限自动完成，游戏不允许进入（不用管它）' };
+    if (r === 'locked') return { ok: false, msg: label + ' 还没解锁' };
+    if (r === 'missing') return { ok: false, msg: label + ' 不存在' };
+    return { ok: false, msg: label + ' 进入失败：游戏拒绝了（可能要求先大坍缩或当前状态不允许）' };
   }
   if (cmd === 'reload') {
     await conn.evaluate('location.reload()');
