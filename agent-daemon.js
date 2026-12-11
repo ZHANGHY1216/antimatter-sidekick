@@ -142,6 +142,18 @@ const STATE = `(() => {
       } catch (e) {}
       return o;
     })(),
+    run: (() => {
+      try {
+        const r = player.records.recentInfinities || [];
+        let ip = 0, ms = 0, n = 0;
+        for (const x of r) {
+          const t = Number(x[1] || 0);
+          const v = Number(String(x[2] == null ? 0 : x[2]));
+          if (t > 0 && isFinite(v)) { ms += t; ip += v; n++; }
+        }
+        return { n, ip, ms };
+      } catch (e) { return null; }
+    })(),
     challenge: (() => { try { return { normal: player.challenge.normal.current, infinity: player.challenge.infinity.current }; } catch (e) { return { normal: 0, infinity: 0 }; } })(),
     chN: (() => { const o = []; for (let i = 1; i <= 12; i++) { try { const x = NormalChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
     chI: (() => { const o = []; for (let i = 1; i <= 8; i++) { try { const x = InfinityChallenge(i); o.push({ u: !!x.isUnlocked, c: !!x.isCompleted }); } catch (e) { o.push({ u: false, c: false }); } } return o; })(),
@@ -247,7 +259,9 @@ function stepExpr(c) {
     if (ABA) {
       try {
         const ipNow = Number(player.infinityPoints.toString());
-        let budget = Math.min(ipNow * 0.25, ABC);
+        // 断无限前只买最便宜的那几档（≤ 8 IP），把 IP 留给升级和断无限
+        const capNow = player.break ? ABC : Math.min(ABC, 8);
+        let budget = Math.min(ipNow * 0.25, capNow);
         const cand = [];
         for (const a of Autobuyers.all) {
           try {
@@ -255,7 +269,7 @@ function stepExpr(c) {
             // 大坍缩购买器的间隔由「自动断无限」负责，避免两边抢 IP
             if (BRK && a.name === 'Infinity') continue;
             const cost = Number(a.cost.toString());
-            if (!isFinite(cost) || cost > budget || cost > ABC) continue;
+            if (!isFinite(cost) || cost > budget || cost > capNow) continue;
             cand.push({ a, cost });
           } catch (e) {}
         }
@@ -272,12 +286,18 @@ function stepExpr(c) {
     }
 
     // ---- 断无限：大坍缩自动购买器解锁后，用 IP 把间隔压到 100ms（每档 ×0.6、花费翻倍），满级即断 ----
+    // 但买间隔不涨收入：下一档 IP 倍率还便宜（≤ 2e4）时，先把钱留给 ipMult（每买一次 IP 收益 ×2）
     if (BRK) {
       try {
         const bc = Autobuyer.bigCrunch;
         if (!player.break) {
+          let allowBc = true;
+          try {
+            const um = InfinityUpgrade.all.find(x => x.id === 'ipMult');
+            if (um && !um.isBought && Number(um.cost.toString()) <= 20000) allowBc = false;
+          } catch (e) {}
           if (bc.hasMaxedInterval) { breakInfinity(); out.brk = 1; }
-          else if (bc.canBeUpgraded) bc.upgradeInterval();
+          else if (allowBc && bc.canBeUpgraded) bc.upgradeInterval();
         }
       } catch (e) {}
     }
@@ -569,6 +589,11 @@ async function tick() {
     st.nextUp = nextUpgrade(s.ups, !!(c.autoBreak !== false && !s.broken));
     st.bc = s.bc; st.c12 = s.c12;
     st.abs = s.abs || [];
+    st.run = s.run || null;
+    if (s.run && s.run.n > 0 && s.run.ms > 0) {
+      st.runSec = Math.round(s.run.ms / s.run.n / 1000);
+      st.ipPerHour = Math.round(s.run.ip / s.run.ms * 3600000);
+    }
     st.crunchMode = c.crunchMode;
     st.advice = buildAdvice(st, c);
     failCount = 0;
@@ -605,7 +630,8 @@ async function tick() {
         lastLog = now;
         const ds = (s.dims || []).filter(x => Number(x.a) >= 1).slice(0, 6).map(x => `D${x.t}:${fmt(x.a)}`).join(' ');
         const ipPart = (s.infinities > 0 || s.broken) ? ` IP:${fmt(s.ip)} (+${fmt(s.ipGain)})` : '';
-        log(`AM ${fmt(s.am)} (+${fmt(s.rate)}/s) 提升:${s.boosts} 星系:${s.galaxies}${ipPart} ${ds} -> ${st.action}`);
+        const ratePart = st.ipPerHour ? ` ≈${st.ipPerHour} IP/时` : '';
+        log(`AM ${fmt(s.am)} (+${fmt(s.rate)}/s) 提升:${s.boosts} 星系:${s.galaxies}${ipPart}${ratePart} ${ds} -> ${st.action}`);
       }
     }
   } catch (e) {

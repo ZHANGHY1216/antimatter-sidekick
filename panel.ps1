@@ -1453,6 +1453,7 @@ function Refresh-UI {
         if ($null -ne $st.ip -and ([string]$st.ip -ne '') -and (($st.infinitied -as [int]) -gt 0 -or $st.broken)) {
             $rateTxt = $rateTxt + '  ·  IP ' + (Format-Num $st.ip)
             if ($null -ne $st.ipGain) { $rateTxt = $rateTxt + ' (+' + (Format-Num $st.ipGain) + ')' }
+            if ($st.ipPerHour) { $rateTxt = $rateTxt + ' · ≈' + [string]$st.ipPerHour + '/时' }
             if ($st.broken) { $rateTxt = $rateTxt + ' · 已断' }
         }
         $lblRate.Text = $rateTxt
