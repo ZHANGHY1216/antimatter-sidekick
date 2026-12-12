@@ -1427,8 +1427,15 @@ function Show-Params {
 
 # ---------- refresh ----------
 function Format-Num($v) {
+    $s = [string]$v
+    # 超过 double 范围的写法（如 5.48e+869）直接按尾数/指数格式化，别去 Parse（会变 ∞）
+    if ($s -match '^([0-9.]+)e\+?([0-9]+)$') {
+        $mant = [double]$Matches[1]; $exp = [int]$Matches[2]
+        if ($exp -lt 4) { return [string][math]::Round($mant * [math]::Pow(10, $exp)) }
+        return ('{0:F2}e{1}' -f $mant, $exp)
+    }
     $d = 0.0
-    if (-not [double]::TryParse([string]$v, [ref]$d)) { return [string]$v }
+    if (-not [double]::TryParse($s, [ref]$d)) { return $s }
     if ($d -lt 10000) { return [string][math]::Round($d) }
     $e = [math]::Floor([math]::Log10($d))
     $m = $d / [math]::Pow(10, $e)
@@ -1459,7 +1466,11 @@ function Refresh-UI {
         $lblRate.Text = $rateTxt
         $lblBoost.Text = [string]$st.boosts
         $lblGal.Text = [string]$st.galaxies
-        if ($null -ne $st.req) {
+        if ($st.milestone) {
+            $lblGoal.Text = '当前目标：' + [string]$st.milestone.label + '   ' + [string]$st.milestone.have + ' / ' + [string]$st.milestone.need
+            $script:GoalPct = [double]$st.milestone.pct
+            $barBg.Invalidate()
+        } elseif ($null -ne $st.req) {
             $have = [double]$st.req.have
             $need = [double]$st.req.amount
             $lblGoal.Text = "当前目标：第 $($st.req.tier) 维度  " + [math]::Floor($have) + ' / ' + $need

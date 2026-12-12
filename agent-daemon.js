@@ -40,7 +40,7 @@ const DEFAULTS = {
   autoTickspeed: true, saveMode: false, saveFactor: 3, cmd: '', cmdId: 0,
   // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略 / 自动购买器升级
   infBuy: true, idBuy: true, autoBreak: true,
-  crunchMode: '', crunchRatio: 1, crunchTarget: 0,
+  crunchMode: '', crunchRatio: 1, crunchTarget: 0, crunchMaxMin: 15,
   abAuto: true, abCap: 100
 };
 
@@ -97,6 +97,18 @@ const STATE = `(() => {
     canGalaxy: (() => { try { return !!(Galaxy.canBeBought && Galaxy.requirement.isSatisfied); } catch (e) { return false; } })(),
     canSac: (() => { try { return Sacrifice.canSacrifice === true; } catch (e) { return false; } })(),
     canCrunch: (() => { try { return Player.canCrunch === true; } catch (e) { return false; } })(),
+    maxAM: (() => { try { return player.records.thisInfinity.maxAM.toString(); } catch (e) { return '0'; } })(),
+    etMaxAM: (() => { try { return player.records.thisEternity.maxAM.toString(); } catch (e) { return '0'; } })(),
+    icNext: (() => {
+      try {
+        for (let i = 1; i <= 8; i++) {
+          const c = InfinityChallenge(i);
+          if (!c.isCompleted) return { i, need: c.unlockAM.toString(), un: !!c.isUnlocked };
+        }
+      } catch (e) {}
+      return null;
+    })(),
+    idUn: (() => { try { return !!InfinityDimension(1).isUnlocked; } catch (e) { return false; } })(),
     ipGain: (() => { try { return gainedInfinityPoints().toString(); } catch (e) { return '0'; } })(),
     broken: (() => { try { return !!player.break; } catch (e) { return false; } })(),
     canBreak: (() => { try { return !player.break && !!Autobuyer.bigCrunch.hasMaxedInterval; } catch (e) { return false; } })(),
@@ -214,6 +226,7 @@ function stepExpr(c) {
     const CRT = ${Number(c.crunchTarget) > 0 ? Number(c.crunchTarget) : 0};
     const ABA = ${c.abAuto !== false ? 'true' : 'false'};
     const ABC = ${Number(c.abCap) > 0 ? Number(c.abCap) : 100};
+    const FC = ${c.__forceCrunch ? 'true' : 'false'};
     const UP_ORDER = ${JSON.stringify(INF_UP_ORDER)};
     let canBoost = false, canGal = false;
     try { canBoost = !!(DimBoost.canBeBought && DimBoost.requirement.isSatisfied && (P.b && (P.bl <= 0 || player.dimensionBoosts < P.bl))); } catch (e) {}
@@ -221,6 +234,7 @@ function stepExpr(c) {
 
     // ---- 大坍缩决策 ----
     // 未断无限：每次坍缩收益固定，能坍就坍；断无限后：收益 ≥ max(目标, 现有 IP × 倍数) 才坍
+    // 深推兜底：这一轮拖太久（默认 15 分钟）还没达标也强制坍缩，避免卡死
     if (M !== 'off') {
       try {
         if (Player.canCrunch) {
@@ -232,6 +246,7 @@ function stepExpr(c) {
             const ipNow = Number(player.infinityPoints.toString()) || 0;
             go = gain >= Math.max(CRT, ipNow * CRR, 1);
           }
+          if (!go && FC) go = true;
           if (go) { bigCrunchResetRequest(true); out.crunch = 1; return JSON.stringify(out); }
         }
       } catch (e) {}
@@ -354,6 +369,8 @@ let lastCmd = (function(){ try { return (JSON.parse(fs.readFileSync(CONTROL,'utf
 let cmdResult = null;
 let failCount = 0;
 let lastErrLog = 0;
+let lastCrunchTs = Date.now();
+let lastInfCount = null;
 
 async function ensureConn() {
   if (conn && connected) return conn;
@@ -425,7 +442,15 @@ function buildAdvice(s, c) {
   const broken = !!s.broken;
   let adv;
   if (s.canBreak) adv = '自动购买器已满级，可以「断无限」了';
-  else if (s.canCrunch) adv = broken ? `可以大坍缩：+${gainTxt} IP（现有 ${ipTxt}）` : `可以大坍缩：+${gainTxt} IP`;
+  else if (s.canCrunch) {
+    if (!broken) adv = `可以大坍缩：+${gainTxt} IP`;
+    else {
+      const need = Math.max(Number(c && c.crunchTarget) || 0, (Number(s.ip) || 0) * (Number(c && c.crunchRatio) || 1), 1);
+      adv = (Number(s.ipGain) || 0) >= need
+        ? `可以大坍缩：+${gainTxt} IP（现有 ${ipTxt}）`
+        : `深推中：+${gainTxt}，涨到 ${fmt(need)} 再坍`;
+    }
+  }
   else {
     const nu = s.nextUp;
     if (nu && s.infinitied > 0) {
@@ -585,6 +610,10 @@ async function tick() {
       canBoost: s.canBoost, canGalaxy: s.canGalaxy, canSac: s.canSac, canCrunch: s.canCrunch, dims: s.dims,
       ip: s.ip, ipGain: s.ipGain, infinitied: s.infinities, broken: s.broken, canBreak: s.canBreak, ids: s.ids });
     st.challenge = s.challenge; st.chN = s.chN; st.chI = s.chI; st.ach = s.ach;
+    // 记录本轮从什么时候开始：游戏自己（或手动）坍缩时也要重置计时
+    const infCount = Number(String(s.infinities == null ? 0 : s.infinities));
+    if (lastInfCount !== null && infCount > lastInfCount) lastCrunchTs = Date.now();
+    lastInfCount = infCount;
     st.ups = s.ups || [];
     st.nextUp = nextUpgrade(s.ups, !!(c.autoBreak !== false && !s.broken));
     st.bc = s.bc; st.c12 = s.c12;
@@ -595,6 +624,30 @@ async function tick() {
       st.ipPerHour = Math.round(s.run.ip / s.run.ms * 3600000);
     }
     st.crunchMode = c.crunchMode;
+    // 深推里程碑：优先下一个无限挑战的解锁（看本轮最高反物质），其次无限维度 1（1e8 IP）
+    let ms = null;
+    // 支持 "1e2000" 这种超出 double 范围的指数串
+    const lg = (v) => {
+      const s = String(v == null ? 0 : v).replace('e+', 'e');
+      const m = s.match(/^([\d.]+)e(\d+)$/i);
+      if (m) return Math.log10(Number(m[1])) + Number(m[2]);
+      const n = Number(s);
+      return isFinite(n) && n > 0 ? Math.log10(n) : 0;
+    };
+    const sci = (v) => {
+      const s = String(v == null ? 0 : v).replace('e+', 'e');
+      const m = s.match(/^([\d.]+)e(\d+)$/i);
+      if (m) return (Math.round(Number(m[1]) * 100) / 100) + 'e' + m[2];
+      return s;
+    };
+    if (s.icNext && !s.icNext.un) ms = { kind: 'ic', label: `IC${s.icNext.i} 解锁`, have: sci(s.etMaxAM), need: sci(s.icNext.need) };
+    else if (!s.idUn) ms = { kind: 'id', label: '无限维度 1', have: sci(s.ip), need: '1e8' };
+    if (ms) ms.pct = Math.min(1, Math.max(0, lg(ms.have) / Math.max(1, lg(ms.need))));
+    st.milestone = ms;
+    st.maxAM = s.maxAM;
+    // 深推兜底：本轮太久没坍缩就强制坍一次
+    const maxMin = Number(c.crunchMaxMin);
+    const forceCrunch = maxMin > 0 && (Date.now() - lastCrunchTs) > maxMin * 60000;
     st.advice = buildAdvice(st, c);
     failCount = 0;
 
@@ -623,8 +676,9 @@ async function tick() {
     }
 
     if (c.auto) {
-      const r = JSON.parse(await cc.evaluate(stepExpr(c)));
+      const r = JSON.parse(await cc.evaluate(stepExpr(Object.assign({}, c, { __forceCrunch: forceCrunch }))));
       st.action = Object.keys(r).join(',');
+      if (r.crunch) { lastCrunchTs = Date.now(); }
       const now = Date.now();
       if ((st.action && st.action !== 'buy') || now - lastLog > 30000) {
         lastLog = now;
