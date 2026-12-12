@@ -41,7 +41,7 @@ const DEFAULTS = {
   // 无限阶段：无限升级 / 无限维度 / 断无限 / 大坍缩策略 / 自动购买器升级
   infBuy: true, idBuy: true, autoBreak: true,
   crunchMode: '', crunchRatio: 1, crunchTarget: 0, crunchMaxMin: 15,
-  abAuto: true, abCap: 100
+  abAuto: true, abCap: 100, bupAuto: true
 };
 
 function readControl() {
@@ -154,6 +154,18 @@ const STATE = `(() => {
       } catch (e) {}
       return o;
     })(),
+    bups: (() => {
+      const o = [];
+      try {
+        for (const u of BreakInfinityUpgrade.all) {
+          try {
+            if (u.isBought) continue;
+            o.push({ id: String(u.id), cost: String(u.cost), can: !!u.canBeBought });
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return o;
+    })(),
     run: (() => {
       try {
         const r = player.records.recentInfinities || [];
@@ -192,6 +204,13 @@ const INF_UP_ORDER = [
   'skipReset1', 'skipReset2', 'skipReset3', 'skipResetGalaxy', 'ipMult', 'ipOffline'
 ];
 
+// 断无限升级（Break Infinity Upgrades）的性价比顺序：
+// 先维度倍率与成本缩放（直接推高每轮深度），再被动收益/星系，最后纯便利
+const BUP_ORDER = [
+  'totalMult', 'currentMult', 'infinitiedMult', 'achievementMult', '0', '1',
+  'challengeMult', '2', 'infinitiedGeneration', 'postGalaxy', 'autobuyMaxDimboosts', 'autoBuyerUpgrade'
+];
+
 function stepExpr(c) {
   const p = {
     prio: c.priority === 'boost' ? 'boost' : 'galaxy',
@@ -226,6 +245,8 @@ function stepExpr(c) {
     const CRT = ${Number(c.crunchTarget) > 0 ? Number(c.crunchTarget) : 0};
     const ABA = ${c.abAuto !== false ? 'true' : 'false'};
     const ABC = ${Number(c.abCap) > 0 ? Number(c.abCap) : 100};
+    const BUP = ${c.bupAuto !== false ? 'true' : 'false'};
+    const BUP_ORDER = ${JSON.stringify(BUP_ORDER)};
     const FC = ${c.__forceCrunch ? 'true' : 'false'};
     const UP_ORDER = ${JSON.stringify(INF_UP_ORDER)};
     let canBoost = false, canGal = false;
@@ -267,6 +288,20 @@ function stepExpr(c) {
         }
       } catch (e) {}
       if (bought) out.up = bought;
+    }
+
+    // ---- 断无限升级：按性价比顺序买（断无限后才存在，价格 1e4 起） ----
+    if (BUP) {
+      let n = 0;
+      try {
+        for (const key of BUP_ORDER) {
+          let u = null;
+          try { u = BreakInfinityUpgrade.all.find(x => String(x.id) === key); } catch (e) { continue; }
+          if (!u || u.isBought) continue;
+          try { if (u.canBeBought) { u.purchase(); n++; } } catch (e) {}
+        }
+      } catch (e) {}
+      if (n) out.bup = n;
     }
 
     // ---- 自动购买器升级（游戏「自动化」页的间隔升级）：最便宜优先，每轮最多 2 档 ----
@@ -436,6 +471,30 @@ function nextUpgrade(ups, holdQol) {
   return null;
 }
 
+/** 下一个该买的断无限升级（按性价比顺序里的第一个未购买项） */
+const BUP_LABEL = {
+  totalMult: '总反物质倍率',
+  currentMult: '当前反物质倍率',
+  infinitiedMult: '无限次数倍率',
+  achievementMult: '成就倍率',
+  '0': '计数频率成本缩放',
+  '1': '维度成本缩放',
+  '2': '被动 IP/分钟',
+  challengeMult: '挑战倍率',
+  infinitiedGeneration: '被动无限',
+  postGalaxy: '星系 +50%',
+  autobuyMaxDimboosts: '提升买最大',
+  autoBuyerUpgrade: '自动购买器加速'
+};
+
+function nextBreakUp(list) {
+  if (!list || !list.length) return null;
+  const byId = {};
+  for (const u of list) byId[u.id] = u;
+  for (const id of BUP_ORDER) if (byId[id]) return { id, label: BUP_LABEL[id] || id, cost: byId[id].cost };
+  return { id: list[0].id, label: BUP_LABEL[list[0].id] || list[0].id, cost: list[0].cost };
+}
+
 function buildAdvice(s, c) {
   const ipTxt = fmt(s.ip || '0');
   const gainTxt = fmt(s.ipGain || '0');
@@ -452,11 +511,15 @@ function buildAdvice(s, c) {
     }
   }
   else {
-    const nu = s.nextUp;
+    // 无限升级与断无限升级里挑更便宜的那个先买
+    let nu = s.nextUp;
+    const nb = s.nextBup;
+    if (nb && (!nu || Number(nb.cost) < Number(nu.cost))) nu = nb;
     if (nu && s.infinitied > 0) {
       const cost = fmt(nu.cost);
-      if (Number(s.ip) >= Number(nu.cost)) adv = `买无限升级：${nu.label}（${cost} IP）`;
-      else if (c && c.crunchMode !== 'off' && broken) adv = `攒 IP 到大坍缩线：下一个升级 ${nu.label} 需 ${cost} IP`;
+      const kind = (s.nextBup && nu === s.nextBup) ? '断无限升级' : '无限升级';
+      if (Number(s.ip) >= Number(nu.cost)) adv = `买${kind}：${nu.label}（${cost} IP）`;
+      else if (c && c.crunchMode !== 'off' && broken) adv = `攒 IP 到大坍缩线：下一个${kind} ${nu.label} 需 ${cost} IP`;
       else adv = `攒 IP：${nu.label} 需 ${cost} IP（现有 ${ipTxt}）`;
     } else if (s.canGalaxy) adv = '可以买反物质星系';
     else if (s.canBoost) adv = '可以维度提升，立刻买';
@@ -616,6 +679,8 @@ async function tick() {
     lastInfCount = infCount;
     st.ups = s.ups || [];
     st.nextUp = nextUpgrade(s.ups, !!(c.autoBreak !== false && !s.broken));
+    st.bups = s.bups || [];
+    st.nextBup = nextBreakUp(s.bups);
     st.bc = s.bc; st.c12 = s.c12;
     st.abs = s.abs || [];
     st.run = s.run || null;
